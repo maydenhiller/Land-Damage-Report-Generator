@@ -28,15 +28,13 @@ st.set_page_config(page_title="Land Damage Report", page_icon="🗺️", layout=
 # State
 # --------------------------------------------------------------------------------------
 JOB_FIELDS = [
-    ("report_no", "Report no."), ("client", "Client / operator"), ("work_order", "Work order / project no."),
+    ("report_no", "Report no."), ("client", "Client / operator"),
     ("pipeline", "Pipeline / line no. / size"), ("digs", "Dig no(s). / ILI feature ID"),
-    ("work_type", "Work type (anomaly dig, repair, recoat…)"), ("landowner", "Landowner (surface owner)"),
-    ("tenant", "Tenant / lessee"), ("landowner_contact", "Landowner contact & phone"),
+    ("landowner", "Landowner (surface owner)"), ("landowner_contact", "Landowner contact & phone"),
     ("landowner_present", "Landowner present at inspection? (Y/N, name)"), ("county_state", "County, State"),
     ("legal", "Legal description (Qtr Sec-Twp-Rge)"), ("tract", "Tract / parcel ID"),
     ("alignment_ref", "Alignment sheet / dig package ref."), ("dates", "Entry / exit dates"),
-    ("crew_lead", "Crew lead"), ("pm", "Project manager (QC)"), ("client_rep", "Client representative"),
-    ("conditions", "Ground conditions during work"), ("prepared_by", "Prepared by"),
+    ("crew_lead", "Crew lead"), ("prepared_by", "Prepared by"),
 ]
 ITEM_COLS = ["Item", "Location / GPS", "Qty", "Unit", "Description", "Repaired by us", "Photo nos."]
 ITEM_TYPES = ["Fence cut / damaged", "Gate / H-brace", "Cattle guard", "Culvert / low-water crossing",
@@ -46,7 +44,7 @@ ITEM_TYPES = ["Fence cut / damaged", "Gate / H-brace", "Cattle guard", "Culvert 
 
 def init_state():
     ss = st.session_state
-    ss.setdefault("job", {k: "" for k, _ in JOB_FIELDS} | {"prepared_by": "Gibson Integrity Solutions",
+    ss.setdefault("job", {k: "" for k, _ in JOB_FIELDS} | {"prepared_by": "Gibson Integrity",
                                                            "restoration_done": "", "restoration_open": ""})
     ss.setdefault("features", {})       # uid -> {geometry, props}
     ss.setdefault("refs", [])           # client KMZ reference geometry

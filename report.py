@@ -239,15 +239,12 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes) 
     story.append(Paragraph(f'{job.get("client", "")} · {job.get("pipeline", "")} · Tract {job.get("tract", "")} · '
                            f'Report {job.get("report_no", "")}', B))
     story.append(Spacer(1, 6))
-    fields = [("Client / operator", "client"), ("Work order / project no.", "work_order"),
-              ("Pipeline / line no. / size", "pipeline"), ("Dig no(s). / ILI feature", "digs"),
-              ("Landowner (surface)", "landowner"), ("Tenant / lessee", "tenant"),
+    fields = [("Client / operator", "client"), ("Pipeline / line no. / size", "pipeline"),
+              ("Dig no(s). / ILI feature", "digs"), ("Landowner (surface)", "landowner"),
               ("Landowner contact", "landowner_contact"), ("Landowner present at inspection", "landowner_present"),
               ("County, State", "county_state"), ("Legal (Qtr Sec-Twp-Rge)", "legal"),
               ("Tract / parcel ID", "tract"), ("Alignment sheet / dig package ref.", "alignment_ref"),
-              ("Work type", "work_type"), ("Entry / exit dates", "dates"),
-              ("Crew lead", "crew_lead"), ("Client representative", "client_rep"),
-              ("Ground conditions during work", "conditions"), ("Prepared by", "prepared_by")]
+              ("Entry / exit dates", "dates"), ("Crew lead", "crew_lead"), ("Prepared by", "prepared_by")]
     rows, row = [], []
     for lab, key in fields:
         row += [P(f"<b>{lab}</b>"), P(job.get(key, ""))]
@@ -363,20 +360,13 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes) 
                                ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
         story.append(t)
 
-    # ---------- sign-off ----------
-    story.append(KeepTogether([
-        Paragraph("Restoration status &amp; sign-off", H2),
-        P(f'<b>Restoration completed:</b> {job.get("restoration_done", "")}', B),
-        P(f'<b>Restoration still open:</b> {job.get("restoration_open", "")}', B),
-        Spacer(1, 6),
-        tbl([["Role", "Name", "Signature", "Date"],
-             ["Crew lead (measured & recorded)", job.get("crew_lead", ""), "", ""],
-             ["Project manager (QC'd totals & exhibit)", job.get("pm", ""), "", ""],
-             ["Client representative", job.get("client_rep", ""), "", ""],
-             [P("Landowner / tenant (optional — acknowledges areas were measured in their presence; "
-                "<b>not a release or settlement</b>)"), "", "", ""]],
-            [3.4 * inch, 2.2 * inch, 2.6 * inch, 1.3 * inch], zebra=False),
-    ]))
+    # ---------- restoration notes (only if entered) ----------
+    if job.get("restoration_done") or job.get("restoration_open"):
+        story.append(KeepTogether([
+            Paragraph("Restoration status", H2),
+            P(f'<b>Restoration completed:</b> {job.get("restoration_done", "")}', B),
+            P(f'<b>Restoration still open:</b> {job.get("restoration_open", "")}', B),
+        ]))
 
     def on_page(canvas, d):
         canvas.saveState()
