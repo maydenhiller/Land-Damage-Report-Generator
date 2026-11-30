@@ -1,0 +1,12 @@
+streamlit>=1.50
+folium>=0.19
+streamlit-folium>=0.25
+shapely>=2.0
+pyproj>=3.6
+lxml>=5.0
+pillow>=10.0
+matplotlib>=3.8
+reportlab>=4.0
+requests>=2.31
+pandas>=2.0
+pillow-heif>=0.16
