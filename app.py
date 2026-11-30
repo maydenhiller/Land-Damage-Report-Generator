@@ -155,6 +155,12 @@ with st.sidebar:
         except Exception:
             default_tok = ""
         token = st.text_input("Mapbox token", value=default_tok, type="password")
+    st.divider()
+    st.header("Report logos")
+    st.caption("Gibson Integrity logo is always on the PDF. ONEOK's logo is added automatically when the "
+               "client is ONEOK; upload a logo here for any other client.")
+    logo_up = st.file_uploader("Client logo (PNG/JPG)", type=["png", "jpg", "jpeg"], key="logo_up")
+    S["client_logo"] = logo_up.getvalue() if logo_up else None
     S.default_width = st.number_input("Default access route width (ft)", 1.0, 100.0, float(S.default_width), 1.0,
                                       help="Applied to new access route lines until you enter a measured width.")
 
@@ -574,7 +580,8 @@ with tab_report:
                      help=None if S.exhibit else "Build the aerial exhibit first."):
             try:
                 S["pdf"] = report.build_pdf(S.job, S.features, meas, items_df.fillna("").to_dict("records"),
-                                            S.photos, S.exhibit, S.photo_bytes)
+                                            S.photos, S.exhibit, S.photo_bytes,
+                                            client_logo=S.get("client_logo"))
             except Exception as e:
                 S["pdf"] = None
                 d1.error(f"PDF error: {e}")

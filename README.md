@@ -87,6 +87,10 @@ the app expects. Unzip it if needed and upload the `.kml`/`.kmz` on the Map & ar
 
 ## Notes
 
+- Every PDF page carries the Gibson Integrity logo (left) and the client logo (right). ONEOK's logo is applied
+  automatically when the client field says ONEOK; for other clients upload a logo in the sidebar, or add it to
+  `assets/` and `CLIENT_LOGOS` in `report.py`.
+
 - Areas are geodesic (WGS84 ellipsoid), in US survey feet. Acres = sq ft ÷ 43,560.
 - The exhibit pulls imagery when you click Build. The imagery date varies and the exhibit says so.
   USGS imagery is public domain, which is the safest choice for a client deliverable. Esri is sharper

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 from datetime import date
 
 import matplotlib
@@ -15,6 +16,7 @@ from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
+from reportlab.lib.utils import ImageReader
 from reportlab.platypus import (Image as RLImage, KeepTogether, PageBreak, Paragraph,
                                 SimpleDocTemplate, Spacer, Table, TableStyle)
 
@@ -198,11 +200,29 @@ def summarize(features, measures):
     return by_cat, by_cover, route_new
 
 
-def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes) -> bytes:
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+GIBSON_LOGO = os.path.join(ASSETS, "gibson_logo.png")
+CLIENT_LOGOS = {"oneok": os.path.join(ASSETS, "client_oneok.png")}
+
+
+def client_logo_for(client: str):
+    """Built-in client logo matched on the client name (e.g. 'ONEOK'), or None."""
+    name = (client or "").lower()
+    return next((p for key, p in CLIENT_LOGOS.items() if key in name and os.path.exists(p)), None)
+
+
+def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, client_logo=None) -> bytes:
+    """client_logo: bytes of an uploaded logo; falls back to the built-in logo matched on the client name."""
     buf = io.BytesIO()
     pagesize = landscape(letter)
+    left_logo = ImageReader(GIBSON_LOGO) if os.path.exists(GIBSON_LOGO) else None
+    if client_logo:
+        right_logo = ImageReader(io.BytesIO(client_logo))
+    else:
+        path = client_logo_for(job.get("client", ""))
+        right_logo = ImageReader(path) if path else None
     doc = SimpleDocTemplate(buf, pagesize=pagesize, leftMargin=0.5 * inch, rightMargin=0.5 * inch,
-                            topMargin=0.55 * inch, bottomMargin=0.55 * inch,
+                            topMargin=0.95 * inch, bottomMargin=0.55 * inch,
                             title=f'Land Damage Report {job.get("report_no", "")}')
     ss = getSampleStyleSheet()
     H1 = ParagraphStyle("H1", parent=ss["Heading1"], fontSize=16, spaceAfter=4)
@@ -370,6 +390,19 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes) 
 
     def on_page(canvas, d):
         canvas.saveState()
+        # logo header: Gibson left, client right, rule underneath
+        logo_h, top = 0.48 * inch, pagesize[1] - 0.22 * inch
+        for img, align in ((left_logo, "left"), (right_logo, "right")):
+            if img is None:
+                continue
+            iw, ih = img.getSize()
+            w = min(logo_h * iw / ih, 2.6 * inch)
+            h = w * ih / iw
+            x = 0.5 * inch if align == "left" else pagesize[0] - 0.5 * inch - w
+            canvas.drawImage(img, x, top - h, width=w, height=h, mask="auto")
+        canvas.setStrokeColor(colors.HexColor("#9aa5b1"))
+        canvas.setLineWidth(0.6)
+        canvas.line(0.5 * inch, top - logo_h - 0.08 * inch, pagesize[0] - 0.5 * inch, top - logo_h - 0.08 * inch)
         canvas.setFont("Helvetica", 7)
         canvas.setFillColor(colors.HexColor("#555555"))
         canvas.drawString(0.5 * inch, 0.3 * inch,
