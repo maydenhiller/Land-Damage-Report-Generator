@@ -14,9 +14,8 @@ from datetime import datetime
 import requests
 from lxml import etree
 from PIL import Image, ImageOps
-from pyproj import CRS, Geod, Transformer
+from pyproj import Geod
 from shapely.geometry import LineString, Point, Polygon, shape
-from shapely.ops import transform
 
 GEOD = Geod(ellps="WGS84")
 US_FT = 1200.0 / 3937.0          # metres per US survey foot
@@ -62,45 +61,14 @@ def line_ft(coords) -> float:
     return GEOD.line_length(lons, lats) / US_FT
 
 
-def _utm_for(lon: float, lat: float) -> CRS:
-    zone = int((lon + 180) // 6) + 1
-    return CRS.from_epsg((32600 if lat >= 0 else 32700) + zone)
-
-
-def buffer_line(coords, width_ft: float):
-    """Flat-capped buffer of a lon/lat line -> lon/lat polygon ring (for display)."""
-    if width_ft <= 0 or len(coords) < 2:
-        return None
-    lon0, lat0 = coords[0]
-    utm = _utm_for(lon0, lat0)
-    fwd = Transformer.from_crs("EPSG:4326", utm, always_xy=True).transform
-    inv = Transformer.from_crs(utm, "EPSG:4326", always_xy=True).transform
-    line_m = transform(fwd, LineString(coords))
-    poly = line_m.buffer(width_ft * US_FT / 2.0, cap_style="flat", join_style="mitre", mitre_limit=3)
-    poly = transform(inv, poly)
-    if poly.geom_type == "MultiPolygon":
-        poly = max(poly.geoms, key=lambda p: p.area)
-    return [list(c) for c in poly.exterior.coords]
-
-
-def measure_feature(f: dict, default_route_width: float) -> dict:
-    """Return computed quantities for one damage feature."""
+def measure_feature(f: dict) -> dict:
+    """Area of one walked damage polygon; a field-measured number, if entered, becomes the reported value."""
     g = f["geometry"]
     p = f["props"]
-    out = {"length_ft": None, "mapped_sqft": 0.0, "new_sqft": None, "width_used": None}
-    if g["type"] == "Polygon":
-        out["mapped_sqft"] = polygon_sqft(g["coordinates"][0])
-    elif g["type"] == "LineString":
-        length = line_ft(g["coordinates"])
-        width = float(p.get("disturbed_width_ft") or 0) or default_route_width
-        existing = float(p.get("existing_width_ft") or 0)
-        out.update(length_ft=length, width_used=width, mapped_sqft=length * width,
-                   new_sqft=length * max(0.0, width - existing))
+    mapped = polygon_sqft(g["coordinates"][0]) if g["type"] == "Polygon" else 0.0
     override = float(p.get("field_sqft") or 0)
-    out["reported_sqft"] = override if override > 0 else out["mapped_sqft"]
-    out["diff_pct"] = (abs(override - out["mapped_sqft"]) / out["mapped_sqft"] * 100
-                       if override > 0 and out["mapped_sqft"] > 0 else None)
-    return out
+    return {"mapped_sqft": mapped, "reported_sqft": override if override > 0 else mapped,
+            "diff_pct": (abs(override - mapped) / mapped * 100 if override > 0 and mapped > 0 else None)}
 
 
 def feature_centroid(f: dict):
@@ -221,8 +189,6 @@ ATTR_KEYS = {
     "land_cover": ["landcover", "cover", "landuse"],
     "severity": ["severity", "sev"],
     "notes": ["notes", "note", "comments", "comment", "description"],
-    "existing_width_ft": ["existingwidth", "existingwidthft", "existingtrackwidth"],
-    "disturbed_width_ft": ["disturbedwidth", "disturbedwidthft", "width", "widthft", "avgwidth"],
     "field_sqft": ["fieldsqft", "measuredsqft"],
     "rut_in": ["rutdepth", "rutdepthin", "maxrutdepth", "maxrut"],
 }
@@ -270,7 +236,7 @@ def attrs_to_props(attrs: dict) -> dict:
             out["notes"] = f'{out.get("notes", "")}; {rut_txt}'.strip("; ")
         except ValueError:
             pass
-    for k in ("existing_width_ft", "disturbed_width_ft", "field_sqft"):
+    for k in ("field_sqft",):
         if k in out:
             try:
                 out[k] = float(out[k])
@@ -303,17 +269,10 @@ def export_kmz(features: dict, measures: dict, refs: list[dict], title: str) -> 
                 f'Land cover: {_esc(p.get("land_cover"))}<br/>Reported area: {m["reported_sqft"]:,.0f} sq ft'
                 f'<br/>Notes: {_esc(p.get("notes"))}')
         g = f["geometry"]
-        if g["type"] == "Polygon":
-            ring = " ".join(f"{x:.8f},{y:.8f},0" for x, y in g["coordinates"][0])
-            geom = f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
-        else:
-            line = " ".join(f"{x:.8f},{y:.8f},0" for x, y in g["coordinates"])
-            buf = buffer_line(g["coordinates"], m["width_used"] or 0)
-            geom = f"<MultiGeometry><LineString><coordinates>{line}</coordinates></LineString>"
-            if buf:
-                ring = " ".join(f"{x:.8f},{y:.8f},0" for x, y in buf)
-                geom += f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
-            geom += "</MultiGeometry>"
+        if g["type"] != "Polygon":
+            continue
+        ring = " ".join(f"{x:.8f},{y:.8f},0" for x, y in g["coordinates"][0])
+        geom = f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs></Polygon>"
         pms.append(f'<Placemark><name>{_esc(label)}</name><description><![CDATA[{desc}]]></description>'
                    f'<styleUrl>#cat{code}</styleUrl>{geom}</Placemark>')
     ref_pms = []

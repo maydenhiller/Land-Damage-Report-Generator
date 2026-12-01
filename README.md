@@ -69,13 +69,13 @@ Work is held while the page stays open; refreshing clears it.
    - **When land cover changes, start a new area.** One form = one land cover. Close the current area
      at the cover line (fence, field edge, tree line) and start a new Damage Area form for the other side,
      walking that shared edge again. A dig that straddles pasture and cropland becomes two areas
-     (e.g. D1 pasture, D2 cropland) with the same Dig No. Routes work the same way: start a new
-     Access Route line where the cover or the disturbed width changes.
+     (e.g. D1 pasture, D2 cropland) with the same Dig No.
 
-3. Optional: add a **Line** template named `Access Route` with `Category` = Access, `Existing Width`
-   and `Disturbed Width` (number, ft). Walk the middle of the route. In the app, tick
-   **Also import lines as access-route centerlines** when you import.
-4. For later jobs, link the same template into each new map workspace instead of rebuilding it.
+   - **Access roads:** use the same Damage Area form with Category = Access route. Hold the rover out the
+     window and drive up one edge of the disturbed road and back down the other, so the walked outline
+     covers the actual road width. Start a new form where the land cover changes.
+
+3. For later jobs, link the same template into each new map workspace instead of rebuilding it.
 
 **In the field (TerraFlex + DA2)**: open the job project, tap **Damage Area**, fill in the fields, and
 capture the area with GNSS by walking the outer edge of the disturbance. Save, then **Sync**.

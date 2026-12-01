@@ -36,8 +36,7 @@ ITEM_TYPES = ["Fence cut / damaged", "Gate / H-brace", "Cattle guard", "Culvert 
 
 def init_state():
     ss = st.session_state
-    ss.setdefault("job", {"client": "ONEOK", "crew_lead": "", "prepared_by": "Gibson Integrity",
-                          "restoration_done": "", "restoration_open": ""})
+    ss.setdefault("job", {"client": "ONEOK", "crew_lead": "", "prepared_by": "Gibson Integrity"})
     ss.setdefault("digs", {})          # dig no -> record (user edits live here)
     ss.setdefault("dig_auto", {})      # dig no -> last auto-filled values (so edits aren't overwritten)
     ss.setdefault("parsed", {})        # file_id -> parsed content
@@ -49,7 +48,6 @@ def init_state():
     ss.setdefault("map_ver", 0)
     ss.setdefault("dig_ver", 0)
     ss.setdefault("last_draw_sig", None)
-    ss.setdefault("default_width", 12.0)
     ss.setdefault("exhibits", {})
 
 
@@ -204,11 +202,7 @@ def next_id(code: str) -> str:
 
 def new_feature(geometry: dict, code: str, **props) -> str:
     uid = uuid.uuid4().hex[:10]
-    if geometry["type"] == "LineString":
-        code = "A"
     base = {"uid": uid, "aid": next_id(code), "category": geo.cat_option(code), "dig": "", "land_cover": "",
-            "existing_width_ft": 0.0,
-            "disturbed_width_ft": S.default_width if geometry["type"] == "LineString" else 0.0,
             "field_sqft": 0.0, "method": "Digitized on imagery", "severity": 2, "notes": ""}
     base.update(props)
     if not base.get("dig"):
@@ -222,9 +216,9 @@ def import_terraflex(refs):
     digs_upper = {d.upper(): d for d in dig_list()}
     n = 0
     for r in refs:
-        if r["type"] not in ("Polygon", "LineString"):
+        if r["type"] != "Polygon":
             continue
-        coords = [r["coords"]] if r["type"] == "Polygon" else r["coords"]
+        coords = [r["coords"]]
         props = geo.attrs_to_props(r.get("attrs"))
         code = props.pop("category", "D")
         aid = props.pop("aid", None)
@@ -240,7 +234,7 @@ def import_terraflex(refs):
 
 
 def measures():
-    return {uid: geo.measure_feature(f, S.default_width) for uid, f in S.features.items()}
+    return {uid: geo.measure_feature(f) for uid, f in S.features.items()}
 
 
 # --------------------------------------------------------------------------------------
@@ -264,9 +258,6 @@ with st.sidebar:
                "client is ONEOK; upload a logo here for any other client.")
     logo_up = st.file_uploader("Client logo (PNG/JPG)", type=["png", "jpg", "jpeg"], key="logo_up")
     S["client_logo"] = logo_up.getvalue() if logo_up else None
-    st.divider()
-    S.default_width = st.number_input("Default access route width (ft)", 1.0, 100.0, float(S.default_width), 1.0,
-                                      help="Only used for access routes drawn as a centerline.")
     st.caption("Work is kept while this page stays open; refreshing clears it.")
 
 st.title("Land Damage Report")
@@ -330,11 +321,10 @@ with tab_files:
         rows = []
         for n in names:
             d = S.digs[n]
-            rows.append({"Dig": n, "Pipeline": d["pipeline"], "Alignment sheet": d["alignment_sheet"],
+            rows.append({"Dig": n, "Entry date": d["entry"], "Exit date": d["exit"], "Pipeline": d["pipeline"], "Alignment sheet": d["alignment_sheet"],
                          "Station": d["station"], "Landowner": d["landowner"], "Contact": d["contact"],
                          "Phone": d["phone"], "Tract": d["tract"], "Legal description": d["legal"],
-                         "County": d["county"], "State": d["state"], "Entry date": d["entry"],
-                         "Exit date": d["exit"]})
+                         "County": d["county"], "State": d["state"]})
         ddf = pd.DataFrame(rows)
         ed = st.data_editor(
             ddf, key=f"digs_{S.dig_ver}_{'|'.join(names)}", hide_index=True, width="stretch", num_rows="fixed",
@@ -414,29 +404,20 @@ def build_map(meas, refs):
             folium.CircleMarker([ph["lat"], ph["lon"]], radius=4, color="black", weight=1, fill=True,
                                 fill_color="white", fill_opacity=1,
                                 tooltip=f'Photo {ph.get("no")} · {ph.get("area") or ""}').add_to(ref_fg)
-    buf_fg = folium.FeatureGroup(name="Route widths", control=False)
     edit_fg = folium.FeatureGroup(name="Damage areas", control=False)
     for uid, f in S.features.items():
         p = f["props"]
         col = geo.CATEGORIES[geo.cat_code(p["category"])]["color"]
         tip = f'{p["aid"]} ({p["dig"] or "no dig"}) – {meas[uid]["reported_sqft"]:,.0f} sq ft'
         g = f["geometry"]
-        if g["type"] == "Polygon":
-            lyr = folium.Polygon([[c[1], c[0]] for c in g["coordinates"][0]], color=col, weight=3,
-                                 fill=True, fill_color=col, fill_opacity=0.35, tooltip=tip)
-        else:
-            lyr = folium.PolyLine([[c[1], c[0]] for c in g["coordinates"]], color=col, weight=4, tooltip=tip)
-            ring = geo.buffer_line(g["coordinates"], meas[uid]["width_used"] or 0)
-            if ring:
-                folium.Polygon([[c[1], c[0]] for c in ring], color=col, weight=1, fill=True,
-                               fill_opacity=0.25, interactive=False).add_to(buf_fg)
+        lyr = folium.Polygon([[c[1], c[0]] for c in g["coordinates"][0]], color=col, weight=3,
+                             fill=True, fill_color=col, fill_opacity=0.35, tooltip=tip)
         lyr.add_child(FeatureTag({"uid": uid}))
         lyr.add_to(edit_fg)
     ref_fg.add_to(m)
-    buf_fg.add_to(m)
     edit_fg.add_to(m)
     Draw(feature_group=edit_fg, show_geometry_on_click=False,
-         draw_options={"polyline": {"shapeOptions": {"color": geo.CATEGORIES["A"]["color"], "weight": 4}},
+         draw_options={"polyline": False,
                        "polygon": {"allowIntersection": False, "showArea": True},
                        "rectangle": {"showArea": False}, "circle": False, "marker": False, "circlemarker": False},
          edit_options={"edit": True, "remove": True}).add_to(m)
@@ -469,7 +450,7 @@ def apply_drawings(drawings, new_code) -> bool:
     seen = set()
     for feat in drawings:
         g = feat.get("geometry") or {}
-        if g.get("type") not in ("Polygon", "LineString"):
+        if g.get("type") != "Polygon":
             continue
         geom = {"type": g["type"], "coordinates": g["coordinates"]}
         uid = (feat.get("properties") or {}).get("uid")
@@ -500,14 +481,11 @@ with tab_map:
         ids = sorted(f["props"]["aid"] for f in S.features.values())
         S["focus"] = st.selectbox("Zoom to", ["All"] + dig_list() + ids, key="focus_sel",
                                   help="Pick a dig or an area. Zoom in on an area to edit its vertices.")
-        new_cat = st.radio("Category for the next shape you draw", geo.CAT_OPTIONS[:2] + geo.CAT_OPTIONS[3:],
-                           horizontal=True, key="new_cat",
-                           help="Lines are always access routes (A). Draw dig/spoil/other areas with the "
-                                "polygon or rectangle tool.")
+        new_cat = st.radio("Category for the next shape you draw", geo.CAT_OPTIONS, horizontal=True, key="new_cat")
     with c2:
         st.markdown(
-            "**Draw:** polygon ⬠ or rectangle ▭ for dig / spoil / other areas · line ╱ along the center of an "
-            "access route (width comes from the table). New shapes go to the nearest dig.  \n"
+            "**Draw:** polygon ⬠ or rectangle ▭. Access roads come in as walked areas from TerraFlex (rover out "
+            "the window up one side, back down the other). New shapes go to the nearest dig.  \n"
             "**Edit:** ✏️ tool → drag vertices → **Save**.  **Delete:** 🗑 tool → click shape → **Save**.")
 
     meas = measures()
@@ -531,13 +509,9 @@ with tab_map:
         rows = []
         for uid, f in S.features.items():
             p, m = f["props"], meas[uid]
-            is_line = f["geometry"]["type"] == "LineString"
             rows.append({
                 "uid": uid, "ID": p["aid"], "Dig": p["dig"] or None, "Category": p["category"],
                 "Land cover": p["land_cover"] or None,
-                "Existing track width (ft)": float(p["existing_width_ft"] or 0) if is_line else None,
-                "Disturbed width (ft)": float(p["disturbed_width_ft"] or 0) if is_line else None,
-                "Length (ft)": round(m["length_ft"]) if m["length_ft"] else None,
                 "Mapped (sq ft)": round(m["mapped_sqft"]),
                 "Field-measured (sq ft)": float(p["field_sqft"] or 0),
                 "Reported (sq ft)": round(m["reported_sqft"]),
@@ -548,7 +522,7 @@ with tab_map:
         edited = st.data_editor(
             df, key=f"areas_{S.map_ver}_{len(df)}_{S.dig_ver}", width="stretch", hide_index=True,
             num_rows="fixed",
-            disabled=["Length (ft)", "Mapped (sq ft)", "Reported (sq ft)", "Check"],
+            disabled=["Mapped (sq ft)", "Reported (sq ft)", "Check"],
             column_config={
                 "Dig": st.column_config.SelectboxColumn(options=dig_list()),
                 "Category": st.column_config.SelectboxColumn(options=geo.CAT_OPTIONS, required=True, width="medium"),
@@ -560,19 +534,14 @@ with tab_map:
                     "3 excavated, topsoil stripped or mixed")),
                 "Field-measured (sq ft)": st.column_config.NumberColumn(
                     help="Optional. If entered, this is the reported number; the mapped number is the check."),
-                "Disturbed width (ft)": st.column_config.NumberColumn(help="Average of widths taken every 100 ft."),
             })
         changed = False
         for uid, r in edited.iterrows():
             p = S.features[uid]["props"]
-            is_line = S.features[uid]["geometry"]["type"] == "LineString"
             upd = {"aid": _txt(r["ID"]) or p["aid"], "dig": _txt(r["Dig"]),
-                   "category": geo.cat_option("A") if is_line else (_txt(r["Category"]) or p["category"]),
+                   "category": _txt(r["Category"]) or p["category"],
                    "land_cover": _txt(r["Land cover"]), "field_sqft": _num(r["Field-measured (sq ft)"]),
                    "method": _txt(r["Method"]), "severity": int(_num(r["Severity"]) or 2), "notes": _txt(r["Notes"])}
-            if is_line:
-                upd["existing_width_ft"] = _num(r["Existing track width (ft)"])
-                upd["disturbed_width_ft"] = _num(r["Disturbed width (ft)"])
             if any(p.get(k) != v for k, v in upd.items()):
                 p.update(upd)
                 changed = True
@@ -580,15 +549,13 @@ with tab_map:
             st.rerun()
 
         meas = measures()
-        by_cat, by_cover, route_new = report.summarize(S.features, meas)
+        by_cat, by_cover = report.summarize(S.features, meas)
         total = sum(d["sqft"] for d in by_cat.values())
         mc = st.columns(len(by_cat) + 1)
         for i, c in enumerate([c for c in "DSAX" if c in by_cat]):
             mc[i].metric(geo.CATEGORIES[c]["label"], f'{by_cat[c]["sqft"]:,.0f} sq ft')
         mc[-1].metric("Total disturbed", f"{total:,.0f} sq ft", f"{total / geo.SQFT_PER_ACRE:.3f} ac",
                       delta_color="off")
-        if route_new:
-            st.caption(f"Access route area beyond existing track width: {route_new:,.0f} sq ft (part of the total).")
 
 # --------------------------------------------------------------------------------------
 # 3. Items
@@ -679,7 +646,7 @@ with tab_report:
     for n in names:
         d = S.digs[n]
         if not d.get("entry") or not d.get("exit"):
-            problems.append(f"{n}: entry/exit date not set.")
+            problems.append(f"{n}: entry/exit date not set (Files & digs tab).")
         if not d.get("landowner"):
             problems.append(f"{n}: landowner blank.")
         if "check" in (d.get("legal") or ""):
@@ -690,8 +657,6 @@ with tab_report:
             problems.append(f'{p["aid"]}: not assigned to a dig.')
         if not p.get("land_cover"):
             problems.append(f'{p["aid"]}: land cover not set.')
-        if f["geometry"]["type"] == "LineString" and not float(p.get("disturbed_width_ft") or 0):
-            problems.append(f'{p["aid"]}: no measured width — using default {S.default_width:g} ft.')
     ids = [f["props"]["aid"] for f in S.features.values()]
     for d in {i for i in ids if ids.count(i) > 1}:
         problems.append(f"Duplicate area ID {d}.")
@@ -705,73 +670,63 @@ with tab_report:
     else:
         st.success("QC: no issues found.")
 
-    c1, c2 = st.columns([1, 1])
-    with c1:
-        S.job["restoration_done"] = st.text_area("Restoration completed", S.job.get("restoration_done", ""),
-                                                 placeholder="Ruts bladed, topsoil replaced, seeded (mix/rate), "
-                                                             "fence repaired…")
-        S.job["restoration_open"] = st.text_area("Restoration still open", S.job.get("restoration_open", ""))
-    with c2:
-        ex_provider = st.selectbox("Exhibit imagery", list(geo.PROVIDERS),
-                                   index=list(geo.PROVIDERS).index(provider))
-        show_ph = st.checkbox("Show photo points on exhibits", True)
-        if st.button("🛰️ Build aerial exhibits (one per dig)", type="primary", width="stretch",
-                     disabled=not (names or S.features)):
-            groups = {n: [u for u, f in S.features.items() if f["props"]["dig"] == n] for n in names}
-            loose = [u for u, f in S.features.items() if f["props"]["dig"] not in names]
-            if loose:
-                groups["Unassigned areas"] = loose
-            S.exhibits = {}
-            prog = st.progress(0.0, text="Pulling imagery…")
-            msgs = []
-            for i, (n, uids) in enumerate(groups.items()):
-                if not uids and not dig_point(n):
-                    continue
-                feats = {u: S.features[u] for u in uids}
-                try:
-                    png, msg = report.render_exhibit(
-                        feats, meas, map_refs(), S.photos, S.job, ex_provider, token, show_photos=show_ph,
-                        focus_points=[list(dig_point(n))] if dig_point(n) else None)
-                    S.exhibits[n] = png
-                    msgs.append(f"{n}: {msg}")
-                except Exception as e:
-                    msgs.append(f"{n}: {e}")
-                prog.progress((i + 1) / len(groups), text=f"Built {n}")
-            prog.empty()
-            for m_ in msgs:
-                st.caption(m_)
-    if S.exhibits:
-        for n, png in S.exhibits.items():
-            st.markdown(f"**{n}**")
-            st.image(png, width="stretch")
+    c1, c2 = st.columns(2)
+    ex_provider = c1.selectbox("Exhibit imagery", list(geo.PROVIDERS), index=list(geo.PROVIDERS).index(provider))
+    show_ph = c2.checkbox("Show photo points on exhibits", True)
 
     client = (S.job.get("client") or "Client").replace(" ", "_")
     base = f"Land_Damage_{client}_{names[0] if len(names) == 1 else str(len(names)) + '_digs'}_{date.today():%Y%m%d}"
-    d1, d2, d3 = st.columns(3)
-    if S.features or names:
-        items_df = S.get("items_current", S.items_df)
-        if d1.button("📄 Build PDF report", width="stretch", disabled=not S.exhibits,
-                     help=None if S.exhibits else "Build the aerial exhibits first."):
+    if st.button("📄 Generate report", type="primary", width="stretch", disabled=not (names or S.features)):
+        groups = {n: [u for u, f in S.features.items() if f["props"]["dig"] == n] for n in names}
+        loose = [u for u, f in S.features.items() if f["props"]["dig"] not in names]
+        if loose:
+            groups["Unassigned areas"] = loose
+        S.exhibits, S["pdf"] = {}, None
+        prog = st.progress(0.0, text="Pulling imagery…")
+        msgs = []
+        for i, (n, uids) in enumerate(groups.items()):
+            prog.progress(i / (len(groups) + 1), text=f"Aerial exhibit {i + 1} of {len(groups)}: {n}")
+            if not uids and not dig_point(n):
+                continue
             try:
-                S["pdf"] = report.build_pdf(S.job, digs_for_report(), S.features, meas,
-                                            items_df.fillna("").to_dict("records"), S.photos, S.exhibits,
-                                            S.photo_bytes, client_logo=S.get("client_logo"))
+                png, msg = report.render_exhibit(
+                    {u: S.features[u] for u in uids}, meas, map_refs(), S.photos, S.job, ex_provider, token,
+                    show_photos=show_ph, focus_points=[list(dig_point(n))] if dig_point(n) else None)
+                S.exhibits[n] = png
+                if "Missing tiles" in msg:
+                    msgs.append(f"{n}: {msg}")
             except Exception as e:
-                S["pdf"] = None
-                d1.error(f"PDF error: {e}")
-        if S.get("pdf"):
-            d1.download_button("⬇️ Download PDF", S["pdf"], f"{base}.pdf", "application/pdf", width="stretch")
-        d2.download_button("🌍 Download KMZ (Google Earth)",
-                           geo.export_kmz(S.features, meas, map_refs(), base), f"{base}.kmz",
-                           "application/vnd.google-earth.kmz", width="stretch")
+                msgs.append(f"{n}: exhibit failed — {e}")
+        prog.progress(len(groups) / (len(groups) + 1), text="Building PDF…")
+        try:
+            items_df = S.get("items_current", S.items_df)
+            S["pdf"] = report.build_pdf(S.job, digs_for_report(), S.features, meas,
+                                        items_df.fillna("").to_dict("records"), S.photos, S.exhibits,
+                                        S.photo_bytes, client_logo=S.get("client_logo"))
+        except Exception as e:
+            st.error(f"PDF error: {e}")
+        prog.empty()
+        for m_ in msgs:
+            st.warning(m_)
+
+    if S.get("pdf"):
+        st.success("Report ready.")
+        d1, d2, d3 = st.columns(3)
+        d1.download_button("⬇️ Download PDF report", S["pdf"], f"{base}.pdf", "application/pdf",
+                           type="primary", width="stretch")
+        d2.download_button("🌍 KMZ for Google Earth", geo.export_kmz(S.features, meas, map_refs(), base),
+                           f"{base}.kmz", "application/vnd.google-earth.kmz", width="stretch")
         rows = []
         for uid, f in S.features.items():
             p, m = f["props"], meas[uid]
             rows.append({"ID": p["aid"], "Dig": p["dig"], "Category": p["category"], "Land cover": p["land_cover"],
-                         "Length_ft": round(m["length_ft"] or 0, 1), "Width_ft": m["width_used"],
                          "Mapped_sqft": round(m["mapped_sqft"]), "Field_sqft": p["field_sqft"],
                          "Reported_sqft": round(m["reported_sqft"]),
                          "Reported_acres": round(m["reported_sqft"] / geo.SQFT_PER_ACRE, 4),
                          "Method": p["method"], "Severity": p["severity"], "Notes": p["notes"]})
-        d3.download_button("📊 Download areas (CSV)", pd.DataFrame(rows).to_csv(index=False).encode(),
+        d3.download_button("📊 Areas (CSV)", pd.DataFrame(rows).to_csv(index=False).encode(),
                            f"{base}_areas.csv", "text/csv", width="stretch")
+        with st.expander("Preview aerial exhibits"):
+            for n, png in S.exhibits.items():
+                st.markdown(f"**{n}**")
+                st.image(png, width="stretch")

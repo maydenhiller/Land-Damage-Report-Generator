@@ -95,12 +95,9 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
         p, m = f["props"], measures[uid]
         col = geo.CATEGORIES[geo.cat_code(p.get("category"))]["color"]
         g = f["geometry"]
-        if g["type"] == "Polygon":
-            ring = g["coordinates"][0]
-        else:
-            ring = geo.buffer_line(g["coordinates"], m["width_used"] or 0) or []
-            xy = [px(*c) for c in g["coordinates"]]
-            ax.plot([q[0] for q in xy], [q[1] for q in xy], color=col, lw=0.8, ls="--", zorder=5)
+        if g["type"] != "Polygon":
+            continue
+        ring = g["coordinates"][0]
         if ring:
             xy = [px(*c) for c in ring]
             ax.add_patch(MplPolygon(xy, closed=True, fc=col, alpha=0.38, ec="none", zorder=4))
@@ -186,7 +183,6 @@ def _fmt(v, nd=0):
 
 def summarize(features, measures):
     by_cat, by_cover = {}, {}
-    route_new = 0.0
     for uid, f in features.items():
         p, m = f["props"], measures[uid]
         c = geo.cat_code(p.get("category"))
@@ -197,9 +193,7 @@ def summarize(features, measures):
         d["sqft"] += m["reported_sqft"]
         cov = p.get("land_cover") or "Not specified"
         by_cover[cov] = by_cover.get(cov, 0.0) + m["reported_sqft"]
-        if m.get("new_sqft") is not None and float(p.get("field_sqft") or 0) <= 0:
-            route_new += m["new_sqft"]
-    return by_cat, by_cover, route_new
+    return by_cat, by_cover
 
 
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
@@ -280,7 +274,7 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
                       P(d.get("entry", "")), P(d.get("exit", ""))])
     story.append(tbl(drows, [w * inch for w in [0.95, 0.75, 0.65, 1.75, 1.2, 0.6, 1.3, 1.1, 0.7, 0.7]]))
 
-    by_cat, by_cover, route_new = summarize(features, measures)
+    by_cat, by_cover = summarize(features, measures)
     total = sum(d["sqft"] for d in by_cat.values())
     story.append(Paragraph("Square footage summary by dig", H2))
     cats = [c for c in "DSAX" if c in by_cat]
@@ -308,9 +302,6 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
         cov_data.append([k, _fmt(round(v, -1)), _fmt(v / geo.SQFT_PER_ACRE, 3)])
     cov_data.append(["Total", _fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
     notes = []
-    if route_new:
-        notes.append(f"Access route area beyond the existing travel width (subset of the access total): "
-                     f"<b>{route_new:,.0f} sq ft</b>.")
     notes.append("Areas rounded to the nearest 10 sq ft. Acres = sq ft ÷ 43,560. Areas are measured from field "
                  "GNSS / tape measurements or digitized on imagery as noted per area; this is not a boundary survey. "
                  "Valuation and payment are determined by the client.")
@@ -339,24 +330,24 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
     # ---------- area detail ----------
     story.append(PageBreak())
     story.append(Paragraph("Damage area detail", H2))
-    data = [["ID", "Category", "Dig", "Land cover", "Length\n(ft)", "Width\n(ft)", "Mapped\n(sq ft)",
-             "Field\n(sq ft)", "Reported\n(sq ft)", "Method", "Sev.", "Notes"]]
-    order = sorted(features.items(), key=lambda kv: ("DSAX".find(geo.cat_code(kv[1]["props"].get("category"))),
+    data = [["ID", "Dig", "Category", "Land cover", "Mapped\n(sq ft)", "Field\n(sq ft)", "Reported\n(sq ft)",
+             "Method", "Sev.", "Notes"]]
+    order = sorted(features.items(), key=lambda kv: (kv[1]["props"].get("dig", ""),
+                                                      "DSAX".find(geo.cat_code(kv[1]["props"].get("category"))),
                                                       kv[1]["props"].get("aid", "")))
     for uid, f in order:
         p, m = f["props"], measures[uid]
-        data.append([p.get("aid", ""), P(geo.CATEGORIES[geo.cat_code(p.get("category"))]["label"]),
-                     P(p.get("dig", "")), P(p.get("land_cover", "")), _fmt(m["length_ft"]),
-                     _fmt(m["width_used"], 1) if m["width_used"] else "", _fmt(m["mapped_sqft"]),
+        data.append([p.get("aid", ""), P(p.get("dig", "")), P(geo.CATEGORIES[geo.cat_code(p.get("category"))]["label"]),
+                     P(p.get("land_cover", "")), _fmt(m["mapped_sqft"]),
                      _fmt(p.get("field_sqft")) if float(p.get("field_sqft") or 0) > 0 else "",
                      _fmt(m["reported_sqft"]), P(p.get("method", "")), str(p.get("severity", "") or ""),
                      P(p.get("notes", ""))])
-    story.append(tbl(data, [w * inch for w in [0.45, 1.15, 0.55, 1.0, 0.6, 0.5, 0.75, 0.7, 0.75, 0.9, 0.35, 2.3]]))
+    story.append(tbl(data, [w * inch for w in [0.45, 1.0, 1.3, 1.2, 0.75, 0.7, 0.75, 1.0, 0.4, 2.45]]))
     story.append(Spacer(1, 3))
     story.append(Paragraph("Severity: 1 = surface only (vegetation crushed or matted, no ruts) · 2 = rutted or vegetation "
-                           "removed, topsoil in place · 3 = excavated, topsoil stripped or mixed. Reported = "
-                           "field-measured value when entered, otherwise mapped value. Access route mapped area = "
-                           "centerline length × average disturbed width.", S))
+                           "removed, topsoil in place · 3 = excavated, topsoil stripped or mixed. Mapped = area of the "
+                           "boundary walked with GNSS (access roads: rover held out the window up one side and down the "
+                           "other). Reported = field-measured value when entered, otherwise mapped.", S))
 
     # ---------- improvements ----------
     item_rows = [r for r in (items or []) if str(r.get("Item") or "").strip()]
@@ -396,14 +387,6 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
         t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
                                ("BOTTOMPADDING", (0, 0), (-1, -1), 8)]))
         story.append(t)
-
-    # ---------- restoration notes (only if entered) ----------
-    if job.get("restoration_done") or job.get("restoration_open"):
-        story.append(KeepTogether([
-            Paragraph("Restoration status", H2),
-            P(f'<b>Restoration completed:</b> {job.get("restoration_done", "")}', B),
-            P(f'<b>Restoration still open:</b> {job.get("restoration_open", "")}', B),
-        ]))
 
     def on_page(canvas, d):
         canvas.saveState()
