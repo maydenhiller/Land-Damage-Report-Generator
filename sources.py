@@ -37,6 +37,92 @@ def _num(v):
 
 
 def read_dig_sheet(data: bytes, filename: str = "") -> dict:
+    """ONEOK dig sheet, Excel or PDF."""
+    if data[:4] == b"%PDF" or filename.lower().endswith(".pdf"):
+        return read_dig_sheet_pdf(data, filename)
+    return read_dig_sheet_xlsx(data, filename)
+
+
+DIG_RE = re.compile(r"^[A-Z]{2,}[A-Z0-9]*-[A-Z0-9][A-Z0-9-]*$")
+ODO_RE = re.compile(r"^\d{3,7}\.\d{2}$")
+
+
+def _interp(odo, pts):
+    before = [p for p in pts if p[0] <= odo]
+    after = [p for p in pts if p[0] >= odo]
+    if not (before and after):
+        return None, None
+    a, b = before[-1], after[0]
+    t = 0 if b[0] == a[0] else (odo - a[0]) / (b[0] - a[0])
+    return a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])
+
+
+def read_dig_sheet_pdf(data: bytes, filename: str = "") -> dict:
+    """PDF dig sheet: title = dig number; the table row whose Dig Number cell matches is the dig.
+
+    The PDF's long text cells overlap, so values are taken by pattern along each row:
+    station (###+##), the odometer just left of it, and lat/long where printed."""
+    import pdfplumber
+    rows = {}
+    coords = []   # (page, top, x0, kind, value)
+    title = ""
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for pi, page in enumerate(pdf.pages):
+            words = page.extract_words(x_tolerance=1.5, y_tolerance=2)
+            # lat/long pairs, read in content-stream order (their glyphs overlap the comment column)
+            chars = page.chars
+            stream = "".join(c["text"] for c in chars)
+            for m in re.finditer(r"(\d{2}\.\d{4,})\s*(-\d{2,3}\.\d{4,})", stream):
+                lat, lon = float(m.group(1)), float(m.group(2))
+                if 15 < lat < 72 and 60 < -lon < 180:
+                    c0 = chars[m.start(2)]
+                    coords.append((pi, c0["top"], c0["x0"], "pair", (lat, lon)))
+            if pi == 0:
+                for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
+                    if DIG_RE.match(w["text"]):
+                        title = w["text"]
+                        title_top = w["top"]
+                        break
+            for w in words:
+                key = (pi, round(w["top"] / 2.5))
+                rows.setdefault(key, []).append(w)
+    if not title:
+        m = re.search(r"Dig[_ ]Sheet[_ ](.+?)\.pdf$", filename, re.I)
+        title = m.group(1) if m else ""
+    out = {"dig": title, "station_ft": None, "feature_id": "", "lat": None, "lon": None, "agm_ref": "",
+           "source": filename}
+    parsed = []
+    for (pi, _), ws in sorted(rows.items()):
+        ws.sort(key=lambda w: w["x0"])
+        st = next((w for w in ws if station_to_ft(w["text"]) is not None), None)
+        if st is None:
+            continue
+        odo = next((_num(w["text"]) for w in reversed(ws) if w["x1"] <= st["x0"] + 1 and ODO_RE.match(w["text"])), None)
+        lat = lon = None
+        near = [c for c in coords if c[0] == pi and abs(c[1] - st["top"]) < 4]
+        if near:
+            lat, lon = min(near, key=lambda c: abs(c[1] - st["top"]))[4]
+        digcell = next((w["text"] for w in ws if DIG_RE.match(w["text"]) and w["x1"] <= st["x0"]
+                        and not (pi == 0 and abs(w["top"] - title_top) < 2)), "")
+        fid = next((w["text"] for w in ws if re.fullmatch(r"\d{5,9}", w["text"]) and w["x1"] <= st["x0"]), "")
+        parsed.append({"dig": digcell, "station_ft": station_to_ft(st["text"]), "odo": odo, "lat": lat, "lon": lon,
+                       "fid": fid})
+    target = next((r for r in parsed if r["dig"] == title), None)
+    if target:
+        out["station_ft"] = target["station_ft"]
+        out["feature_id"] = target["fid"]
+        if target["lat"] and target["lon"]:
+            out["lat"], out["lon"] = target["lat"], target["lon"]
+        elif target["odo"] is not None:
+            pts = sorted((r["odo"], r["lat"], r["lon"]) for r in parsed if r["odo"] is not None and r["lat"] and r["lon"])
+            lat, lon = _interp(target["odo"], pts)
+            if lat is not None:
+                out["lat"], out["lon"] = lat, lon
+                out["coord_note"] = "interpolated from dig sheet"
+    return out
+
+
+def read_dig_sheet_xlsx(data: bytes, filename: str = "") -> dict:
     """ONEOK dig sheet: A1 = dig number, row 2 = headers, the row whose 'Dig Number' matches is the dig."""
     import openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)

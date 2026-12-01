@@ -17,7 +17,8 @@ under the app's **Secrets**. USGS and Esri imagery need no token.
 ## Workflow
 
 1. **Files & digs.** Each file type has its own upload box:
-   - **Dig sheets (.xlsx):** one per dig. The dig number comes from A1, the station from that dig's row.
+   - **Dig sheets (.xlsx or .pdf):** one per dig. The dig number comes from the sheet title (A1), the station
+     from that dig's row.
    - **Alignment sheets (.pdf):** for each dig, the app finds the sheet whose station range covers it.
      From that sheet it reads the landowner (the ownership band between property-line stations), the
      legal description (the nearest section label, flagged "check" when two are close) and the sheet number.

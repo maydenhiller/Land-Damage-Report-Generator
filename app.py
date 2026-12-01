@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import date, datetime
 
@@ -122,7 +123,9 @@ def client_refs():
 
 
 def dig_list():
-    return [d["dig"] for d in active(S.get("dig_up"), "dig") if d["dig"] in S.digs]
+    names = {d["dig"] for d in active(S.get("dig_up"), "dig") if d["dig"] in S.digs}
+    key = lambda n: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", n)]  # noqa: E731
+    return sorted(names, key=key)
 
 
 def refresh_digs():
@@ -275,8 +278,9 @@ tab_files, tab_map, tab_items, tab_photos, tab_report = st.tabs(
 # --------------------------------------------------------------------------------------
 with tab_files:
     u1, u2 = st.columns(2)
-    dig_up = u1.file_uploader("Dig sheets (.xlsx)", type=["xlsx", "xlsm"], accept_multiple_files=True,
-                              key="dig_up", help="One per dig. Dig number comes from cell A1.")
+    dig_up = u1.file_uploader("Dig sheets (.xlsx or .pdf)", type=["xlsx", "xlsm", "pdf"],
+                              accept_multiple_files=True, key="dig_up",
+                              help="One per dig, Excel or PDF. Dig number comes from the sheet title (A1).")
     align_up = u2.file_uploader("Alignment sheets (.pdf)", type=["pdf"], accept_multiple_files=True, key="align_up",
                                 help="Landowner and legal description are read from the sheet covering each dig.")
     u3, u4 = st.columns(2)
