@@ -389,6 +389,9 @@ PROVIDERS = {
     "USGS Imagery (public domain)": {
         "url": "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
         "attr": "Imagery: USGS The National Map", "max_z": 16},
+    "Esri Clarity (sharpest)": {
+        "url": "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        "attr": "Imagery: Esri, Maxar, Earthstar Geographics (Clarity)", "max_z": 19},
     "Esri World Imagery": {
         "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         "attr": "Imagery: Esri, Maxar, Earthstar Geographics", "max_z": 19},

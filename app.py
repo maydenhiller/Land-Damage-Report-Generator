@@ -34,6 +34,9 @@ ITEM_TYPES = ["Fence", "Gate / H-brace", "Cattle guard", "Gravel / rock", "Culve
 ITEM_ACTIONS = ["Damaged", "Removed", "Brought in", "Installed"]
 
 
+PARSE_VER = 3
+
+
 def init_state():
     ss = st.session_state
     ss.setdefault("job", {"client": "ONEOK", "crew_lead": "", "prepared_by": "Gibson Integrity"})
@@ -49,6 +52,11 @@ def init_state():
     ss.setdefault("dig_ver", 0)
     ss.setdefault("last_draw_sig", None)
     ss.setdefault("exhibits", {})
+    # when the parsers change (new code deployed), re-read the uploads instead of using old results
+    if ss.get("parse_ver") != PARSE_VER:
+        ss["parse_ver"] = PARSE_VER
+        ss["parsed"] = {}
+        ss["_input_sig"] = None
 
 
 init_state()
@@ -255,10 +263,10 @@ token = find_mapbox_token()
 with st.sidebar:
     st.header("Imagery")
     prov_names = list(geo.PROVIDERS)
-    default_prov = prov_names.index("Mapbox Satellite (token)") if token else prov_names.index("Esri World Imagery")
+    default_prov = prov_names.index("Esri Clarity (sharpest)")
     provider = st.selectbox("Base imagery", prov_names, index=default_prov,
-                            help="Mapbox uses the token from the app's Streamlit secrets. USGS imagery is public "
-                                 "domain. Esri is a good fallback.")
+                            help="Esri Clarity is the sharpest here (checked at the Beaver County digs). Mapbox uses the "
+                                 "token from the app's Streamlit secrets.")
     if provider.startswith("Mapbox") and not token:
         st.warning("No Mapbox token found in Streamlit secrets.")
     elif provider.startswith("Mapbox"):
