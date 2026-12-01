@@ -1,4 +1,4 @@
-streamlit>=1.50
+streamlit>=1.67
 folium>=0.19
 streamlit-folium>=0.25
 shapely>=2.0

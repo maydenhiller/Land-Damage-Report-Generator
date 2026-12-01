@@ -272,8 +272,25 @@ with st.sidebar:
     st.caption("Work is kept while this page stays open; refreshing clears it.")
 
 st.title("Land Damage Report")
-tab_files, tab_map, tab_items, tab_photos, tab_report = st.tabs(
-    ["1 · Files & digs", "2 · Map & areas", "3 · Fences, gravel & drainage", "4 · Photos", "5 · Report"])
+TAB_LABELS = ["1 · Files & digs", "2 · Map & areas", "3 · Fences, gravel & drainage", "4 · Photos", "5 · Report"]
+if S.pop("scroll_top", False):
+    st.html("<script>(function(){const d=window.parent?window.parent.document:document;"
+            "[d.querySelector('[data-testid=\"stMain\"]'),d.querySelector('section.main'),d.documentElement,d.body]"
+            ".forEach(e=>{if(e){e.scrollTop=0;}});window.parent&&window.parent.scrollTo(0,0);window.scrollTo(0,0);})()</script>",
+            unsafe_allow_javascript=True)
+tab_files, tab_map, tab_items, tab_photos, tab_report = st.tabs(TAB_LABELS, key="tab", on_change="rerun")
+
+
+def _go_next(i):
+    S["tab"] = TAB_LABELS[i + 1]
+    S["scroll_top"] = True
+
+
+def next_button(i):
+    st.divider()
+    _, c = st.columns([4, 1])
+    c.button(f"Next: {TAB_LABELS[i + 1]} →", key=f"next_{i}", type="primary", width="stretch",
+             on_click=_go_next, args=(i,))
 
 # --------------------------------------------------------------------------------------
 # 1. Files & digs
@@ -391,7 +408,8 @@ def build_map(meas, refs):
     if not pts:
         pts = [r["coords"] for r in refs if r["type"] == "Point"] or \
               [c for r in refs if r["type"] != "Point" for c in r["coords"]]
-    m = folium.Map(location=[35.5, -97.5], zoom_start=6, tiles=None, max_zoom=21, control_scale=True)
+    m = folium.Map(location=[35.5, -97.5], zoom_start=6, tiles=None, max_zoom=21, control_scale=True,
+                   zoom_snap=0.25, zoom_delta=0.5, wheel_px_per_zoom_level=240, wheel_debounce_time=80)
     folium.TileLayer(tiles=geo.tile_url(provider, token), attr=geo.PROVIDERS[provider]["attr"],
                      name="Imagery", max_zoom=21, max_native_zoom=geo.PROVIDERS[provider]["max_z"]).add_to(m)
     if pts:
@@ -486,6 +504,10 @@ def apply_drawings(drawings, new_code) -> bool:
     return changed
 
 
+with tab_files:
+    next_button(0)
+
+
 with tab_map:
     refs = map_refs()
     c1, c2 = st.columns([2, 3])
@@ -564,6 +586,10 @@ with tab_map:
         mc[-1].metric("Total disturbed", f"{total:,.0f} sq ft", f"{total / geo.SQFT_PER_ACRE:.3f} ac",
                       delta_color="off")
 
+with tab_map:
+    next_button(1)
+
+
 # --------------------------------------------------------------------------------------
 # 3. Items
 # --------------------------------------------------------------------------------------
@@ -578,6 +604,10 @@ with tab_items:
                        "Unit": st.column_config.SelectboxColumn(options=["each", "LF", "sq ft", "tons", "CY"]),
                        "Qty": st.column_config.NumberColumn(min_value=0)})
     S["items_current"] = items_out
+
+with tab_items:
+    next_button(2)
+
 
 # --------------------------------------------------------------------------------------
 # 4. Photos
@@ -641,6 +671,10 @@ def digs_for_report():
             d[k] = d[k].strftime("%m/%d/%Y") if isinstance(d.get(k), date) else ""
         out.append({k: (v if v is not None else "") for k, v in d.items()})
     return out
+
+
+with tab_photos:
+    next_button(3)
 
 
 with tab_report:
