@@ -21,7 +21,7 @@ under the app's **Secrets**. USGS and Esri imagery need no token.
      from that dig's row.
    - **Alignment sheets (.pdf):** for each dig, the app finds the sheet whose station range covers it.
      From that sheet it reads the landowner (the ownership band between property-line stations), the
-     legal description (the nearest section label, flagged "check" when two are close) and the sheet number.
+     legal description (the section whose bounds on the sheet contain the dig station) and the sheet number.
    - **Client KMZ:** pipeline and dig points. The dig coordinates set county and state, using US Census
      county boundaries bundled with the app, so no internet is needed. Digs not in the KMZ use coordinates
      interpolated from the dig sheet.
@@ -33,8 +33,9 @@ under the app's **Secrets**. USGS and Esri imagery need no token.
    assigned to the nearest dig.
 3. **Fences, gravel & drainage:** only what we damaged or removed (fence, gates, cattle guards) or brought in / installed (gravel, culverts, water bars). Rows need an Item and an Action to print.
 4. **Photos:** Solocator originals. GPS ties each photo to the nearest area.
-5. **Report:** check the QC list, then **Build aerial exhibits** (one page per dig), then
-   **Build PDF report**. Downloads: the PDF, the KMZ (opens in Google Earth) and the CSV.
+5. **Report:** look over the QC list, then **Generate report**. It builds one exhibit page per dig and the PDF,
+   and downloads the PDF, the KMZ (opens in Google Earth) and the areas CSV, named
+   "Land Damage Report - <line name> Digs".
 
 Work is held while the page stays open; refreshing clears it.
 

@@ -344,8 +344,8 @@ with tab_files:
         st.info("Upload the dig sheets to list the digs.")
     else:
         st.caption("Filled from the uploads; anything not found stays blank. Edit any cell. Station: dig sheet · "
-                   "Landowner/legal/alignment sheet: alignment sheets (legal is the nearest section label on the "
-                   "sheet, flagged “check” when two are close) · County/state: dig coordinates.")
+                   "Landowner/legal/alignment sheet: alignment sheets (the ownership and section bounds on the sheet "
+                   "that contain the dig station) · County/state: dig coordinates.")
         rows = []
         for n in names:
             d = S.digs[n]
@@ -421,7 +421,7 @@ def build_map(meas, refs):
     ref_fg = folium.FeatureGroup(name="Client KMZ", control=False)
     for r in refs:
         if r["type"] == "LineString":
-            folium.PolyLine([[c[1], c[0]] for c in r["coords"]], color="white", weight=2, dash_array="8 6",
+            folium.PolyLine([[c[1], c[0]] for c in r["coords"]], color=r.get("color") or "white", weight=3,
                             tooltip=r["name"] or "Pipeline").add_to(ref_fg)
         elif r["type"] == "Polygon":
             folium.Polygon([[c[1], c[0]] for c in r["coords"]], color="#00e5ff", weight=1, fill=False,
@@ -663,6 +663,37 @@ with tab_photos:
 # --------------------------------------------------------------------------------------
 # 5. Report
 # --------------------------------------------------------------------------------------
+def report_basename():
+    """Land Damage Report - <line name(s)> Digs"""
+    lines = []
+    for n in dig_list():
+        nm = re.sub(r"^\(\s*\d+\s*\)\s*", "", (S.digs[n].get("pipeline") or "").strip())
+        if nm and nm not in lines:
+            lines.append(nm)
+    name = " & ".join(lines) or (S.job.get("client") or "").strip()
+    name = re.sub(r'[\\/:*?"<>|]+', "-", name).strip(" .-")
+    if not re.search(r"\bdigs?$", name, re.I):
+        name = f"{name} Digs".strip()
+    return f"Land Damage Report - {name}"
+
+
+def auto_download(files):
+    """Push each file to the browser as a download (Chrome may ask once to allow multiple downloads)."""
+    import base64
+    payload = json.dumps([{"n": n, "m": m, "b": base64.b64encode(d).decode()} for n, d, m in files])
+    st.html(f"""<script>(function(){{
+      const files = {payload};
+      files.forEach((f, i) => setTimeout(() => {{
+        const bin = atob(f.b), u = new Uint8Array(bin.length);
+        for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
+        const url = URL.createObjectURL(new Blob([u], {{type: f.m}}));
+        const a = document.createElement("a"); a.href = url; a.download = f.n;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }}, i * 700));
+    }})();</script>""", unsafe_allow_javascript=True)
+
+
 def digs_for_report():
     out = []
     for n in dig_list():
@@ -691,8 +722,6 @@ with tab_report:
             problems.append(f"{n}: entry/exit date not set (Files & digs tab).")
         if not d.get("landowner"):
             problems.append(f"{n}: landowner blank.")
-        if "check" in (d.get("legal") or ""):
-            problems.append(f"{n}: legal description lists two sections — confirm which one.")
     for f in S.features.values():
         p = f["props"]
         if not p.get("dig"):
@@ -703,7 +732,7 @@ with tab_report:
     for d in {i for i in ids if ids.count(i) > 1}:
         problems.append(f"Duplicate area ID {d}.")
     if problems:
-        with st.expander(f"QC — {len(problems)} item(s) to check", expanded=True):
+        with st.expander(f"QC — {len(problems)} item(s)", expanded=True):
             for p_ in problems:
                 st.write("• " + p_)
     else:
@@ -713,8 +742,7 @@ with tab_report:
     ex_provider = c1.selectbox("Exhibit imagery", list(geo.PROVIDERS), index=list(geo.PROVIDERS).index(provider))
     show_ph = c2.checkbox("Show photo points on exhibits", True)
 
-    client = (S.job.get("client") or "Client").replace(" ", "_")
-    base = f"Land_Damage_{client}_{names[0] if len(names) == 1 else str(len(names)) + '_digs'}_{date.today():%Y%m%d}"
+    base = report_basename()
     if st.button("📄 Generate report", type="primary", width="stretch", disabled=not (names or S.features)):
         groups = {n: [u for u, f in S.features.items() if f["props"]["dig"] == n] for n in names}
         loose = [u for u, f in S.features.items() if f["props"]["dig"] not in names]
@@ -730,7 +758,8 @@ with tab_report:
             try:
                 png, msg = report.render_exhibit(
                     {u: S.features[u] for u in uids}, meas, map_refs(), S.photos, S.job, ex_provider, token,
-                    show_photos=show_ph, focus_points=[list(dig_point(n))] if dig_point(n) else None)
+                    show_photos=show_ph, focus_points=[list(dig_point(n))] if dig_point(n) else None,
+                    dig_names=names)
                 S.exhibits[n] = png
                 if "Missing tiles" in msg:
                     msgs.append(f"{n}: {msg}")
@@ -745,16 +774,12 @@ with tab_report:
         except Exception as e:
             st.error(f"PDF error: {e}")
         prog.empty()
+        S["auto_download"] = bool(S.get("pdf"))
         for m_ in msgs:
             st.warning(m_)
 
     if S.get("pdf"):
-        st.success("Report ready.")
-        d1, d2, d3 = st.columns(3)
-        d1.download_button("⬇️ Download PDF report", S["pdf"], f"{base}.pdf", "application/pdf",
-                           type="primary", width="stretch")
-        d2.download_button("🌍 KMZ for Google Earth", geo.export_kmz(S.features, meas, map_refs(), base),
-                           f"{base}.kmz", "application/vnd.google-earth.kmz", width="stretch")
+        kmz_bytes = geo.export_kmz(S.features, meas, map_refs(), base)
         rows = []
         for uid, f in S.features.items():
             p, m = f["props"], meas[uid]
@@ -762,8 +787,18 @@ with tab_report:
                          "Area_sqft": round(m["reported_sqft"]),
                          "Reported_acres": round(m["reported_sqft"] / geo.SQFT_PER_ACRE, 4),
                          "Method": p["method"], "Severity": p["severity"], "Notes": p["notes"]})
-        d3.download_button("📊 Areas (CSV)", pd.DataFrame(rows).to_csv(index=False).encode(),
-                           f"{base}_areas.csv", "text/csv", width="stretch")
+        csv_bytes = pd.DataFrame(rows).to_csv(index=False).encode()
+        files = [(f"{base}.pdf", S["pdf"], "application/pdf"),
+                 (f"{base}.kmz", kmz_bytes, "application/vnd.google-earth.kmz"),
+                 (f"{base} - Areas.csv", csv_bytes, "text/csv")]
+        if S.pop("auto_download", False):
+            auto_download(files)
+        st.success("Report ready — the PDF, KMZ and CSV were sent to your Downloads. "
+                   "Use the buttons if any were blocked.")
+        d1, d2, d3 = st.columns(3)
+        for col, (fname, data, mime), lbl in zip((d1, d2, d3), files,
+                                                ("⬇️ PDF report", "🌍 KMZ for Google Earth", "📊 Areas (CSV)")):
+            col.download_button(lbl, data, fname, mime, width="stretch", type="primary" if mime.endswith("pdf") else "secondary")
         with st.expander("Preview exhibits"):
             for n, png in S.exhibits.items():
                 st.markdown(f"**{n}**")

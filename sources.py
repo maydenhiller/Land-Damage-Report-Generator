@@ -267,6 +267,11 @@ def read_alignment_sheet(data: bytes, filename: str = "") -> dict:
         upright = page.filter(lambda o: o.get("object_type") != "char" or (
             o.get("upright", True) and (round(o["x0"], 2), round(o["top"], 2)) not in used))
         up_lines = _phrases(upright.extract_words(x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False))
+        segs = []
+        for o in list(page.lines) + list(page.curves):
+            pts = o.get("pts") or [(o["x0"], o["top"]), (o["x1"], o["bottom"])]
+            if len(pts) >= 2:
+                segs.append([(float(x), float(y)) for x, y in pts])
     lines = [{"text": l["text"].strip(), "x0": l["x0"], "x1": l["x1"], "top": l["top"], "rot": False}
              for l in up_lines if l["text"].strip()] + rot_lines
     full = "\n".join(l["text"] for l in sorted(lines, key=lambda l: (l["top"], l["x0"])))
@@ -328,11 +333,16 @@ def read_alignment_sheet(data: bytes, filename: str = "") -> dict:
                         if bounds[i] <= st < bounds[i + 1]), None)
             if seg and name:
                 out["owners"].append({"from_ft": seg[0], "to_ft": seg[1], "name": name})
-        # legal and county labels positioned along the profile
-        for l in lines:
-            lg = _legal(l["text"])
-            if lg and xmin - 40 <= (l["x0"] + l["x1"]) / 2 <= xmax + 40:
-                out["legal"].append({"ft": x_to_ft((l["x0"] + l["x1"]) / 2), "legal": lg})
+        # legal labels: the section band under the aerial has tick lines at each section line crossing.
+        # A tick may jog sideways so labels don't collide; its bottom end is the true position.
+        legal_lbls = [l for l in lines if not l["rot"] and _legal(l["text"])
+                      and xmin - 40 <= (l["x0"] + l["x1"]) / 2 <= xmax + 40]
+        sec_ranges = _section_ranges(segs, legal_lbls, x_to_ft, out["from_ft"], out["to_ft"],
+                                     xmin + 8, xmax - 8) if legal_lbls else []
+        if sec_ranges:
+            out["legal_ranges"] = sec_ranges
+        for l in legal_lbls:
+            out["legal"].append({"ft": x_to_ft((l["x0"] + l["x1"]) / 2), "legal": _legal(l["text"])})
             cm = COUNTY_RE.search(l["text"].upper())
             if cm:
                 out["counties"].append({"ft": x_to_ft((l["x0"] + l["x1"]) / 2),
@@ -342,19 +352,50 @@ def read_alignment_sheet(data: bytes, filename: str = "") -> dict:
     return out
 
 
-def legal_for(labels, station_ft) -> str:
-    """Section label nearest the dig; when another label is nearly as close, list both and flag it."""
-    ranked = sorted(labels, key=lambda g: abs(g["ft"] - station_ft))
-    best = abs(ranked[0]["ft"] - station_ft)
-    close = [g["legal"] for g in ranked if abs(g["ft"] - station_ft) <= best + 1000]
-    close = list(dict.fromkeys(close))
-    if len(close) == 1:
-        return close[0]
-    secs = [c.split(",")[0].replace("Sec ", "") for c in close]
-    rest = close[0].split(",", 1)[1].strip()
-    if all(c.split(",", 1)[1].strip() == rest for c in close):
-        return f"Sec {'/'.join(sorted(secs, key=int))}, {rest} (check)"
-    return " or ".join(close) + " (check)"
+def _section_ranges(segs, labels, x_to_ft, from_ft=None, to_ft=None, x_start=None, x_end=None):
+    """Section bounds from the tick lines in the legal label band. Returns [{from_ft, to_ft, legal}]."""
+    lt = min(l["top"] for l in labels)
+    lb = max(l["top"] for l in labels) + 9
+    ticks = {}
+    for pts in segs:
+        ys = [p[1] for p in pts]
+        if not (min(ys) <= lt + 1 and max(ys) >= lb - 1 and max(ys) - min(ys) < 60):
+            continue
+        top = min(pts, key=lambda p: p[1])
+        bot = max(pts, key=lambda p: p[1])
+        # a tick is vertical where it crosses the label row
+        if abs(pts[0][0] - pts[-1][0]) > 0.5 and not any(abs(p[0] - top[0]) < 0.5 for p in pts if p is not top):
+            continue
+        if abs(bot[1] - top[1]) < 8:
+            continue
+        ticks[round(top[0], 1)] = bot[0]
+    if len(ticks) < 2:
+        return []
+    tops = sorted(ticks)
+    # The first and last ticks sit on the sheet's match lines; when they do, scale between them exactly.
+    b0, b1 = ticks[tops[0]], ticks[tops[-1]]
+    if (from_ft is not None and to_ft is not None and x_start is not None and b1 > b0
+            and abs(b0 - x_start) < 15 and abs(b1 - x_end) < 15):
+        x_to_ft = lambda x: from_ft + (x - b0) / (b1 - b0) * (to_ft - from_ft)  # noqa: E731
+    out = []
+    for l in labels:
+        cx = (l["x0"] + l["x1"]) / 2
+        for i in range(len(tops) - 1):
+            if tops[i] <= cx <= tops[i + 1]:
+                a_, b_ = x_to_ft(ticks[tops[i]]), x_to_ft(ticks[tops[i + 1]])
+                out.append({"from_ft": min(a_, b_), "to_ft": max(a_, b_), "legal": _legal(l["text"])})
+                break
+    return sorted(out, key=lambda r: r["from_ft"])
+
+
+def legal_for(labels, station_ft, ranges=None) -> str:
+    """Section whose bounds on the alignment sheet contain the station; nearest label if the sheet has no bounds."""
+    for r in ranges or []:
+        if r["from_ft"] - 0.5 <= station_ft <= r["to_ft"] + 0.5:
+            return r["legal"]
+    if not labels:
+        return ""
+    return min(labels, key=lambda g: abs(g["ft"] - station_ft))["legal"]
 
 
 def lookup_alignment(sheets: list[dict], pipeline: str, station_ft):
@@ -373,7 +414,7 @@ def lookup_alignment(sheets: list[dict], pipeline: str, station_ft):
     if owner:
         found["landowner"] = owner
     if s["legal"]:
-        found["legal"] = legal_for(s["legal"], station_ft)
+        found["legal"] = legal_for(s["legal"], station_ft, s.get("legal_ranges"))
     if s["counties"]:
         c = min(s["counties"], key=lambda g: abs(g["ft"] - station_ft))
         found["sheet_county"], found["sheet_state"] = c["county"], c["state"]

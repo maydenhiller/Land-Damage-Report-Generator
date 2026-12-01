@@ -114,6 +114,16 @@ def _coords(text: str):
     return pts
 
 
+def _style_color(style_el):
+    """KML LineStyle color (aabbggrr) -> '#rrggbb', or None."""
+    for ls in style_el:
+        if _local(ls.tag) == "LineStyle":
+            c = next(((x.text or "").strip() for x in ls if _local(x.tag) == "color"), "")
+            if re.fullmatch(r"[0-9a-fA-F]{8}", c):
+                return f"#{c[6:8]}{c[4:6]}{c[2:4]}".lower()
+    return None
+
+
 def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
     """Parse KML or KMZ into a list of {name, type, coords, folder}."""
     if filename.lower().endswith(".kmz") or data[:2] == b"PK":
@@ -129,10 +139,38 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
     root = etree.fromstring(data, parser=parser)
     if root is None:
         return []
+    # styles: Style id -> line color; StyleMap id -> its "normal" style
+    styles, smaps = {}, {}
+    for e in root.iter():
+        t = _local(e.tag)
+        if t == "Style" and e.get("id"):
+            styles[e.get("id")] = _style_color(e)
+        elif t == "StyleMap" and e.get("id"):
+            for pr in e:
+                if _local(pr.tag) == "Pair":
+                    key = next(((x.text or "").strip() for x in pr if _local(x.tag) == "key"), "")
+                    url = next(((x.text or "").strip() for x in pr if _local(x.tag) == "styleUrl"), "")
+                    if key == "normal":
+                        smaps[e.get("id")] = url.lstrip("#")
+
+    def resolve(url, depth=0):
+        sid = (url or "").strip().split("#")[-1]
+        if not sid or depth > 3:
+            return None
+        if sid in smaps:
+            return resolve(smaps[sid], depth + 1)
+        return styles.get(sid)
+
     out = []
     for pm in root.iter():
         if _local(pm.tag) != "Placemark":
             continue
+        color = None
+        for ch in pm:
+            if _local(ch.tag) == "Style":
+                color = _style_color(ch)
+            elif _local(ch.tag) == "styleUrl" and color is None:
+                color = resolve(ch.text)
         name = ""
         for ch in pm:
             if _local(ch.tag) == "name":
@@ -158,11 +196,11 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
             if t == "Point":
                 c = _coords(next((e.text for e in g.iter() if _local(e.tag) == "coordinates"), ""))
                 if c:
-                    out.append({"name": name, "type": "Point", "coords": c[0], "folder": folder, "path": path, "attrs": attrs})
+                    out.append({"name": name, "type": "Point", "coords": c[0], "folder": folder, "path": path, "attrs": attrs, "color": color})
             elif t == "LineString":
                 c = _coords(next((e.text for e in g.iter() if _local(e.tag) == "coordinates"), ""))
                 if len(c) >= 2:
-                    out.append({"name": name, "type": "LineString", "coords": c, "folder": folder, "path": path, "attrs": attrs})
+                    out.append({"name": name, "type": "LineString", "coords": c, "folder": folder, "path": path, "attrs": attrs, "color": color})
             elif t == "Polygon":
                 outer = None
                 for e in g.iter():
@@ -172,7 +210,7 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
                 if len(c) >= 3:
                     if c[0] != c[-1]:
                         c.append(c[0])
-                    out.append({"name": name, "type": "Polygon", "coords": c, "folder": folder, "path": path, "attrs": attrs})
+                    out.append({"name": name, "type": "Polygon", "coords": c, "folder": folder, "path": path, "attrs": attrs, "color": color})
     return out
 
 

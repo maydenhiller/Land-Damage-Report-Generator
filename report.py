@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 from datetime import date
 
@@ -47,8 +48,14 @@ def _bbox(points, pad_frac=0.25, min_ft=250.0, aspect=10.0 / 6.4):
     return (cx - dx, cy - dy, cx + dx, cy + dy)
 
 
+def _segs_cross(p1, p2, p3, p4) -> bool:
+    def o(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    return (o(p1, p2, p3) * o(p1, p2, p4) < 0) and (o(p3, p4, p1) * o(p3, p4, p2) < 0)
+
+
 def render_exhibit(features, measures, refs, photos, job, provider, token,
-                   show_photos=True, show_labels=True, focus_points=None) -> tuple[bytes, str]:
+                   show_photos=True, show_labels=True, focus_points=None, dig_names=None) -> tuple[bytes, str]:
     """Returns (png bytes, status message). focus_points frame the map when there are no areas (e.g. the dig)."""
     pts = []
     for f in features.values():
@@ -77,20 +84,66 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
     ax.axis("off")
     halo = [pe.withStroke(linewidth=2.6, foreground="black")]
 
-    # client reference layers
+    # client reference layers: pipelines in their KMZ color
+    pipe_legend = {}
     for r in refs:
         if r["type"] == "LineString":
             xy = [px(*c) for c in r["coords"]]
-            ax.plot([p[0] for p in xy], [p[1] for p in xy], color="white", lw=1.4, ls=(0, (6, 4)), zorder=3)
+            if not any(-W * 0.1 <= x <= W * 1.1 and -H * 0.1 <= y <= H * 1.1 for x, y in xy):
+                continue
+            colr = r.get("color") or "#ffffff"
+            ax.plot([p[0] for p in xy], [p[1] for p in xy], color=colr, lw=2.2, zorder=3,
+                    path_effects=[pe.withStroke(linewidth=3.6, foreground="black")])
+            pipe_legend.setdefault(f'Pipeline {r["name"]}'.strip(), colr)
+    digset = {d.strip().upper() for d in (dig_names or [])}
+    dig_pts, other_pts = [], []
     for r in refs:
         if r["type"] == "Point":
             x, y = px(*r["coords"])
             if 0 <= x <= W and 0 <= y <= H:
-                ax.plot(x, y, marker="o", ms=7, mfc="#00e5ff", mec="black", mew=1, zorder=6)
-                ax.annotate(r["name"], (x, y), xytext=(6, 6), textcoords="offset points", fontsize=6.5,
-                            color="#00e5ff", path_effects=halo, zorder=7)
+                (dig_pts if (r["name"] or "").strip().upper() in digset else other_pts).append((r["name"], x, y))
+    for name, x, y in other_pts:
+        ax.plot(x, y, marker="o", ms=5, mfc="#00e5ff", mec="black", mew=0.8, zorder=6)
+        ax.annotate(name, (x, y), xytext=(5, 5), textcoords="offset points", fontsize=6,
+                    color="#00e5ff", path_effects=halo, zorder=7)
+    # dig callouts: boxed label with an arrow, placed clear of the damage areas and the frame edges
+    avoid = []
+    for f in features.values():
+        g = f["geometry"]
+        if g["type"] == "Polygon":
+            avoid += [px(*c) for c in g["coordinates"][0]]
+    placed, arrows = [], []
+    for name, x, y in dig_pts:
+        ax.plot(x, y, marker="o", ms=9, mfc="#ffeb3b", mec="black", mew=1.4, zorder=13)
+        best, score = None, -1e18
+        for k in range(16):
+            ang = k * math.pi / 8
+            for rr in (0.16, 0.24, 0.32):
+                bx_ = x + math.cos(ang) * W * rr
+                by_ = y - math.sin(ang) * H * rr * 1.4
+                if not (W * 0.08 <= bx_ <= W * 0.92 and H * 0.1 <= by_ <= H * 0.86):
+                    continue
+                d_av = min((math.hypot(bx_ - ax_, by_ - ay_) for ax_, ay_ in avoid), default=W)
+                d_pl = min((math.hypot(bx_ - px_, by_ - py_) for px_, py_ in placed), default=W)
+                cross = sum(_segs_cross((x, y), (bx_, by_), a_, b_) for a_, b_ in arrows)
+                s = min(d_av, W * 0.12) + min(d_pl, W * 0.2) * 1.5 - rr * W * 0.05 - cross * W
+                if d_pl < W * 0.12:
+                    s -= W * 0.5
+                if s > score:
+                    best, score = (bx_, by_), s
+        if best is None:
+            best = (min(max(x + W * 0.15, W * 0.1), W * 0.9), min(max(y - H * 0.2, H * 0.1), H * 0.85))
+        placed.append(best)
+        arrows.append(((x, y), best))
+        ax.annotate(name, xy=(x, y), xytext=best, textcoords="data", ha="center", va="center",
+                    fontsize=11, fontweight="bold", color="black", zorder=14,
+                    bbox=dict(boxstyle="round,pad=0.35", fc="#ffeb3b", ec="black", lw=1.3),
+                    arrowprops=dict(arrowstyle="-|>", color="black", lw=1.8, mutation_scale=16,
+                                    shrinkA=2, shrinkB=6,
+                                    path_effects=[pe.withStroke(linewidth=3.4, foreground="white")]))
 
     # damage areas
+    area_labels = []
     for uid, f in features.items():
         p, m = f["props"], measures[uid]
         col = geo.CATEGORIES[geo.cat_code(p.get("category"))]["color"]
@@ -103,9 +156,28 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
             ax.add_patch(MplPolygon(xy, closed=True, fc=col, alpha=0.38, ec="none", zorder=4))
             ax.add_patch(MplPolygon(xy, closed=True, fill=False, ec=col, lw=1.6, zorder=5))
         if show_labels:
-            cx, cy = px(*geo.feature_centroid(f))
-            ax.text(cx, cy, f'{p.get("aid", "")}\n{m["reported_sqft"]:,.0f} sf', ha="center", va="center",
-                    fontsize=7.5, fontweight="bold", color="white", path_effects=halo, zorder=8)
+            area_labels.append((px(*geo.feature_centroid(f)), f'{p.get("aid", "")}\n{m["reported_sqft"]:,.0f} sf'))
+
+    # area labels: keep clear of the dig markers and of each other; leader line when moved
+    taken = [(x, y) for _, x, y in dig_pts]
+    gap = W * 0.04
+    for (cx, cy), txt in sorted(area_labels, key=lambda t: t[0][1]):
+        pos = (cx, cy)
+        if any(math.hypot(cx - tx, cy - ty) < gap for tx, ty in taken):
+            for rr in (1.2, 1.8, 2.5, 3.3):
+                cands = [(cx + math.cos(k * math.pi / 6) * gap * rr, cy - math.sin(k * math.pi / 6) * gap * rr)
+                         for k in range(12)]
+                free = [c for c in cands if all(math.hypot(c[0] - tx, c[1] - ty) >= gap for tx, ty in taken)
+                      and 0.03 * W < c[0] < 0.97 * W and 0.03 * H < c[1] < 0.97 * H]
+                if free:
+                    pos = free[0]
+                    break
+        if pos != (cx, cy):
+            ax.plot([cx, pos[0]], [cy, pos[1]], color="white", lw=0.9, zorder=8,
+                    path_effects=[pe.withStroke(linewidth=2, foreground="black")])
+        taken.append(pos)
+        ax.text(pos[0], pos[1], txt, ha="center", va="center", fontsize=7.5, fontweight="bold", color="white",
+                path_effects=halo, zorder=8)
 
     if show_photos:
         for ph in photos:
@@ -145,10 +217,13 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
     used = sorted({geo.cat_code(f["props"].get("category")) for f in features.values()})
     handles = [Patch(fc=geo.CATEGORIES[c]["color"], ec=geo.CATEGORIES[c]["color"], alpha=0.6,
                      label=f'{c} – {geo.CATEGORIES[c]["label"]}') for c in used]
-    if any(r["type"] == "LineString" for r in refs):
-        handles.append(Line2D([], [], color="white", lw=1.4, ls=(0, (6, 4)), label="Pipeline (client KMZ)"))
-    if any(r["type"] == "Point" for r in refs):
-        handles.append(Line2D([], [], color="none", marker="o", mfc="#00e5ff", mec="black", label="Dig / KMZ point"))
+    for lbl, colr in pipe_legend.items():
+        handles.append(Line2D([], [], color=colr, lw=2.2, label=lbl,
+                              path_effects=[pe.withStroke(linewidth=3.6, foreground="black")]))
+    if dig_pts:
+        handles.append(Line2D([], [], color="none", marker="o", mfc="#ffeb3b", mec="black", ms=7, label="Dig"))
+    if other_pts:
+        handles.append(Line2D([], [], color="none", marker="o", mfc="#00e5ff", mec="black", ms=5, label="Other KMZ point"))
     if show_photos and any(p.get("lat") is not None for p in photos):
         handles.append(Line2D([], [], color="none", marker="s", mfc="white", mec="black", ms=5, label="Photo point"))
     if handles:
@@ -299,8 +374,7 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
     cov_data.append(["Total", _fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
     notes = []
     notes.append("Areas rounded to the nearest 10 sq ft. Acres = sq ft ÷ 43,560. Areas are measured from field "
-                 "GNSS or digitized on imagery as noted per area; this is not a boundary survey. "
-                 "Valuation and payment are determined by the client.")
+                 "GNSS or digitized on imagery as noted per area; this is not a boundary survey.")
     story.append(KeepTogether([Paragraph("By land cover", H2),
                                tbl(cov_data, [2.6 * inch, 1.3 * inch, 1.2 * inch], bold_last=True),
                                Spacer(1, 4)] + [Paragraph(n, S) for n in notes]))
