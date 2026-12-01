@@ -66,9 +66,7 @@ def measure_feature(f: dict) -> dict:
     g = f["geometry"]
     p = f["props"]
     mapped = polygon_sqft(g["coordinates"][0]) if g["type"] == "Polygon" else 0.0
-    override = float(p.get("field_sqft") or 0)
-    return {"mapped_sqft": mapped, "reported_sqft": override if override > 0 else mapped,
-            "diff_pct": (abs(override - mapped) / mapped * 100 if override > 0 and mapped > 0 else None)}
+    return {"mapped_sqft": mapped, "reported_sqft": mapped}
 
 
 def feature_centroid(f: dict):
@@ -357,8 +355,8 @@ PROVIDERS = {
         "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         "attr": "Imagery: Esri, Maxar, Earthstar Geographics", "max_z": 19},
     "Mapbox Satellite (token)": {
-        "url": "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/256/{z}/{x}/{y}?access_token={token}",
-        "attr": "Imagery: © Mapbox © Maxar", "max_z": 20},
+        "url": "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/256/{z}/{x}/{y}@2x?access_token={token}",
+        "attr": "Imagery: © Mapbox © Maxar", "max_z": 20, "scale": 2},
 }
 
 
@@ -374,29 +372,34 @@ def lonlat_to_px(lon: float, lat: float, z: int):
     return x, y
 
 
-def fetch_mosaic(provider: str, token: str, bbox, max_side_px: int = 2400):
-    """Stitch tiles covering bbox=(minlon,minlat,maxlon,maxlat).
+def fetch_mosaic(provider: str, token: str, bbox, max_side_px: int = 4000):
+    """Stitch tiles covering bbox=(minlon,minlat,maxlon,maxlat) at the sharpest zoom that fits max_side_px.
 
     Returns (PIL image, z, x0, y0, ok_tiles, total_tiles); pixel (0,0) == world px (x0,y0) at zoom z.
+    For high-DPI (@2x) tiles z is the effective zoom (tile zoom + 1), so lonlat_to_px(…, z) still lines up.
     """
     minlon, minlat, maxlon, maxlat = bbox
-    z = PROVIDERS[provider]["max_z"]
-    while z > 1:
+    scale = PROVIDERS[provider].get("scale", 1)
+    T = 256 * scale
+    zt = PROVIDERS[provider]["max_z"]
+    while zt > 1:
+        z = zt + math.log2(scale)
         x1, y1 = lonlat_to_px(minlon, maxlat, z)
         x2, y2 = lonlat_to_px(maxlon, minlat, z)
         if max(x2 - x1, y2 - y1) <= max_side_px:
             break
-        z -= 1
+        zt -= 1
+    z = zt + math.log2(scale)
     x1, y1 = lonlat_to_px(minlon, maxlat, z)
     x2, y2 = lonlat_to_px(maxlon, minlat, z)
-    tx0, ty0, tx1, ty1 = int(x1 // 256), int(y1 // 256), int(x2 // 256), int(y2 // 256)
+    tx0, ty0, tx1, ty1 = int(x1 // T), int(y1 // T), int(x2 // T), int(y2 // T)
     url = tile_url(provider, token)
     jobs = [(tx, ty) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]
 
     def get(t):
         tx, ty = t
         try:
-            r = requests.get(url.format(z=z, x=tx, y=ty), timeout=12,
+            r = requests.get(url.format(z=zt, x=tx, y=ty), timeout=12,
                              headers={"User-Agent": "LandDamageReport/1.0"})
             if r.status_code == 200 and r.content:
                 return t, Image.open(io.BytesIO(r.content)).convert("RGB")
@@ -404,14 +407,16 @@ def fetch_mosaic(provider: str, token: str, bbox, max_side_px: int = 2400):
             pass
         return t, None
 
-    mosaic = Image.new("RGB", ((tx1 - tx0 + 1) * 256, (ty1 - ty0 + 1) * 256), (90, 90, 90))
+    mosaic = Image.new("RGB", ((tx1 - tx0 + 1) * T, (ty1 - ty0 + 1) * T), (90, 90, 90))
     ok = 0
     with ThreadPoolExecutor(max_workers=8) as ex:
         for (tx, ty), im in ex.map(get, jobs):
             if im is not None:
                 ok += 1
-                mosaic.paste(im.resize((256, 256)), ((tx - tx0) * 256, (ty - ty0) * 256))
-    crop = (int(x1 - tx0 * 256), int(y1 - ty0 * 256), int(x2 - tx0 * 256), int(y2 - ty0 * 256))
+                if im.size != (T, T):
+                    im = im.resize((T, T), Image.LANCZOS)
+                mosaic.paste(im, ((tx - tx0) * T, (ty - ty0) * T))
+    crop = (int(x1 - tx0 * T), int(y1 - ty0 * T), int(x2 - tx0 * T), int(y2 - ty0 * T))
     return mosaic.crop(crop), z, x1, y1, ok, len(jobs)
 
 

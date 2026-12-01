@@ -28,10 +28,10 @@ st.set_page_config(page_title="Land Damage Report", page_icon="🗺️", layout=
 DIG_FIELDS = ["pipeline", "alignment_sheet", "station", "landowner", "contact", "phone", "tract", "legal",
               "county", "state", "entry", "exit", "lat", "lon"]
 AUTO_FIELDS = ["pipeline", "alignment_sheet", "station", "landowner", "legal", "county", "state", "lat", "lon"]
-ITEM_COLS = ["Dig", "Item", "Location / GPS", "Qty", "Unit", "Description", "Repaired by us", "Photo nos."]
-ITEM_TYPES = ["Fence cut / damaged", "Gate / H-brace", "Cattle guard", "Culvert / low-water crossing",
-              "Terrace / waterway / drainage", "Drain tile / irrigation line", "Trees removed",
-              "Water well / stock tank / pond", "Livestock issue", "Fuel / fluid spill", "Other"]
+ITEM_COLS = ["Dig", "Item", "Action", "Qty", "Unit", "Location / GPS", "Description", "Photo nos."]
+ITEM_TYPES = ["Fence", "Gate / H-brace", "Cattle guard", "Gravel / rock", "Culvert",
+              "Water bar / drainage device", "Other"]
+ITEM_ACTIONS = ["Damaged", "Removed", "Brought in", "Installed"]
 
 
 def init_state():
@@ -58,6 +58,17 @@ S = st.session_state
 def bump_map():
     S.map_ver += 1
     S.last_draw_sig = None
+
+
+def _date(v):
+    """Data editor date cells can come back as date, Timestamp or ISO string."""
+    if v is None or v == "":
+        return None
+    try:
+        t = pd.to_datetime(v, errors="coerce")
+    except Exception:
+        return None
+    return None if pd.isna(t) else t.date()
 
 
 def _txt(v) -> str:
@@ -262,7 +273,7 @@ with st.sidebar:
 
 st.title("Land Damage Report")
 tab_files, tab_map, tab_items, tab_photos, tab_report = st.tabs(
-    ["1 · Files & digs", "2 · Map & areas", "3 · Fences, gates & items", "4 · Photos", "5 · Report"])
+    ["1 · Files & digs", "2 · Map & areas", "3 · Fences, gravel & drainage", "4 · Photos", "5 · Report"])
 
 # --------------------------------------------------------------------------------------
 # 1. Files & digs
@@ -321,11 +332,13 @@ with tab_files:
         rows = []
         for n in names:
             d = S.digs[n]
-            rows.append({"Dig": n, "Entry date": d["entry"], "Exit date": d["exit"], "Pipeline": d["pipeline"], "Alignment sheet": d["alignment_sheet"],
+            rows.append({"Dig": n, "Entry date": pd.to_datetime(d["entry"]), "Exit date": pd.to_datetime(d["exit"]), "Pipeline": d["pipeline"], "Alignment sheet": d["alignment_sheet"],
                          "Station": d["station"], "Landowner": d["landowner"], "Contact": d["contact"],
                          "Phone": d["phone"], "Tract": d["tract"], "Legal description": d["legal"],
                          "County": d["county"], "State": d["state"]})
         ddf = pd.DataFrame(rows)
+        for c in ("Entry date", "Exit date"):
+            ddf[c] = pd.to_datetime(ddf[c], errors="coerce")
         ed = st.data_editor(
             ddf, key=f"digs_{S.dig_ver}_{'|'.join(names)}", hide_index=True, width="stretch", num_rows="fixed",
             disabled=["Dig"],
@@ -341,8 +354,7 @@ with tab_files:
             for col, k in colmap.items():
                 rec[k] = _txt(r[col])
             for col, k in (("Entry date", "entry"), ("Exit date", "exit")):
-                v = r[col]
-                rec[k] = v.date() if isinstance(v, (datetime, pd.Timestamp)) else (v if isinstance(v, date) else None)
+                rec[k] = _date(r[col])
         no_pt = [n for n in names if not dig_point(n)]
         if no_pt:
             st.caption(f"No coordinates found for {', '.join(no_pt)} (not in the KMZ and none in the dig sheet).")
@@ -512,35 +524,30 @@ with tab_map:
             rows.append({
                 "uid": uid, "ID": p["aid"], "Dig": p["dig"] or None, "Category": p["category"],
                 "Land cover": p["land_cover"] or None,
-                "Mapped (sq ft)": round(m["mapped_sqft"]),
-                "Field-measured (sq ft)": float(p["field_sqft"] or 0),
-                "Reported (sq ft)": round(m["reported_sqft"]),
-                "Check": ("⚠️ " + f'{m["diff_pct"]:.0f}% diff') if (m["diff_pct"] or 0) > 10 else "",
+                "Area (sq ft)": round(m["reported_sqft"]),
                 "Method": p["method"], "Severity": int(p["severity"] or 2), "Notes": p["notes"],
             })
         df = pd.DataFrame(rows).set_index("uid")
         edited = st.data_editor(
             df, key=f"areas_{S.map_ver}_{len(df)}_{S.dig_ver}", width="stretch", hide_index=True,
             num_rows="fixed",
-            disabled=["Mapped (sq ft)", "Reported (sq ft)", "Check"],
+            disabled=["Area (sq ft)"],
             column_config={
                 "Dig": st.column_config.SelectboxColumn(options=dig_list()),
                 "Category": st.column_config.SelectboxColumn(options=geo.CAT_OPTIONS, required=True, width="medium"),
                 "Land cover": st.column_config.SelectboxColumn(options=geo.LAND_COVER),
                 "Method": st.column_config.SelectboxColumn(
-                    options=["GNSS (field walked)", "Tape / wheel", "Digitized on imagery"]),
+                    options=["GNSS (field walked)", "Digitized on imagery"]),
                 "Severity": st.column_config.SelectboxColumn(options=[1, 2, 3], help=(
                     "1 surface only, no ruts · 2 rutted or vegetation removed, topsoil in place · "
                     "3 excavated, topsoil stripped or mixed")),
-                "Field-measured (sq ft)": st.column_config.NumberColumn(
-                    help="Optional. If entered, this is the reported number; the mapped number is the check."),
             })
         changed = False
         for uid, r in edited.iterrows():
             p = S.features[uid]["props"]
             upd = {"aid": _txt(r["ID"]) or p["aid"], "dig": _txt(r["Dig"]),
                    "category": _txt(r["Category"]) or p["category"],
-                   "land_cover": _txt(r["Land cover"]), "field_sqft": _num(r["Field-measured (sq ft)"]),
+                   "land_cover": _txt(r["Land cover"]),
                    "method": _txt(r["Method"]), "severity": int(_num(r["Severity"]) or 2), "notes": _txt(r["Notes"])}
             if any(p.get(k) != v for k, v in upd.items()):
                 p.update(upd)
@@ -561,14 +568,15 @@ with tab_map:
 # 3. Items
 # --------------------------------------------------------------------------------------
 with tab_items:
-    st.caption("Things paid by count or length rather than area.")
+    st.caption("Only list what we damaged or removed (fence, gates, cattle guards) or what we brought in or "
+               "installed (gravel, culverts, water bars / drainage). Rows without an Action are left off the report.")
     items_out = st.data_editor(
         S.items_df, key="items_editor", num_rows="dynamic", width="stretch", hide_index=True,
         column_config={"Dig": st.column_config.SelectboxColumn(options=dig_list()),
                        "Item": st.column_config.SelectboxColumn(options=ITEM_TYPES, width="medium"),
-                       "Unit": st.column_config.SelectboxColumn(options=["each", "LF", "sq ft"]),
-                       "Qty": st.column_config.NumberColumn(min_value=0),
-                       "Repaired by us": st.column_config.TextColumn(help="Y/N and date")})
+                       "Action": st.column_config.SelectboxColumn(options=ITEM_ACTIONS),
+                       "Unit": st.column_config.SelectboxColumn(options=["each", "LF", "sq ft", "tons", "CY"]),
+                       "Qty": st.column_config.NumberColumn(min_value=0)})
     S["items_current"] = items_out
 
 # --------------------------------------------------------------------------------------
@@ -660,9 +668,6 @@ with tab_report:
     ids = [f["props"]["aid"] for f in S.features.values()]
     for d in {i for i in ids if ids.count(i) > 1}:
         problems.append(f"Duplicate area ID {d}.")
-    for uid, m in meas.items():
-        if (m["diff_pct"] or 0) > 10:
-            problems.append(f'{S.features[uid]["props"]["aid"]}: field vs mapped area differ by {m["diff_pct"]:.0f}%.')
     if problems:
         with st.expander(f"QC — {len(problems)} item(s) to check", expanded=True):
             for p_ in problems:
@@ -685,7 +690,7 @@ with tab_report:
         prog = st.progress(0.0, text="Pulling imagery…")
         msgs = []
         for i, (n, uids) in enumerate(groups.items()):
-            prog.progress(i / (len(groups) + 1), text=f"Aerial exhibit {i + 1} of {len(groups)}: {n}")
+            prog.progress(i / (len(groups) + 1), text=f"Exhibit {i + 1} of {len(groups)}: {n}")
             if not uids and not dig_point(n):
                 continue
             try:
@@ -701,7 +706,7 @@ with tab_report:
         try:
             items_df = S.get("items_current", S.items_df)
             S["pdf"] = report.build_pdf(S.job, digs_for_report(), S.features, meas,
-                                        items_df.fillna("").to_dict("records"), S.photos, S.exhibits,
+                                        [r for r in items_df.fillna("").to_dict("records") if r.get("Item") and r.get("Action")], S.photos, S.exhibits,
                                         S.photo_bytes, client_logo=S.get("client_logo"))
         except Exception as e:
             st.error(f"PDF error: {e}")
@@ -720,13 +725,12 @@ with tab_report:
         for uid, f in S.features.items():
             p, m = f["props"], meas[uid]
             rows.append({"ID": p["aid"], "Dig": p["dig"], "Category": p["category"], "Land cover": p["land_cover"],
-                         "Mapped_sqft": round(m["mapped_sqft"]), "Field_sqft": p["field_sqft"],
-                         "Reported_sqft": round(m["reported_sqft"]),
+                         "Area_sqft": round(m["reported_sqft"]),
                          "Reported_acres": round(m["reported_sqft"] / geo.SQFT_PER_ACRE, 4),
                          "Method": p["method"], "Severity": p["severity"], "Notes": p["notes"]})
         d3.download_button("📊 Areas (CSV)", pd.DataFrame(rows).to_csv(index=False).encode(),
                            f"{base}_areas.csv", "text/csv", width="stretch")
-        with st.expander("Preview aerial exhibits"):
+        with st.expander("Preview exhibits"):
             for n, png in S.exhibits.items():
                 st.markdown(f"**{n}**")
                 st.image(png, width="stretch")

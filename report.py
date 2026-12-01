@@ -69,9 +69,9 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
         return x - x0, y - y0
 
     fig_w = 10.0
-    fig = plt.figure(figsize=(fig_w, fig_w * H / W), dpi=220)
+    fig = plt.figure(figsize=(fig_w, fig_w * H / W), dpi=300)
     ax = fig.add_axes([0, 0, 1, 1])
-    ax.imshow(img, extent=(0, W, H, 0))
+    ax.imshow(img, extent=(0, W, H, 0), interpolation="lanczos")
     ax.set_xlim(0, W)
     ax.set_ylim(H, 0)
     ax.axis("off")
@@ -161,9 +161,9 @@ def render_exhibit(features, measures, refs, photos, job, provider, token,
             path_effects=[pe.withStroke(linewidth=1.6, foreground="black")], zorder=12)
 
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=220)
+    fig.savefig(buf, format="jpg", dpi=300, pil_kwargs={"quality": 92, "subsampling": 0})
     plt.close(fig)
-    status = f"Imagery tiles loaded: {ok}/{total} (zoom {z})."
+    status = f"Imagery tiles loaded: {ok}/{total} (zoom {z:g}, {geo.ft_per_px((bbox[1] + bbox[3]) / 2, z):.2f} ft/px)."
     if ok < total:
         status += " Missing tiles show gray — try another imagery source."
     return buf.getvalue(), status
@@ -256,23 +256,19 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
     story.append(Paragraph(f'{job.get("client", "")} · {len(dig_names)} dig(s): {", ".join(dig_names)}', B))
     story.append(Spacer(1, 6))
     pipes = sorted({d.get("pipeline", "") for d in digs if d.get("pipeline")})
-    counties = sorted({f'{d.get("county", "")}, {d.get("state", "")}'.strip(", ") for d in digs
-                       if d.get("county") or d.get("state")})
-    jrows = [[P("<b>Client / operator</b>"), P(job.get("client", "")), P("<b>Pipeline(s)</b>"), P("; ".join(pipes)),
-              P("<b>County, State</b>"), P("; ".join(counties))],
-             [P("<b>Crew lead</b>"), P(job.get("crew_lead", "")), P("<b>Prepared by</b>"), P(job.get("prepared_by", "")),
-              "", ""]]
-    story.append(tbl(jrows, [1.25 * inch, 2.08 * inch] * 3, header=False, zebra=True))
+    jrows = [[P("<b>Client / operator</b>"), P(job.get("client", "")), P("<b>Pipeline(s)</b>"), P("<br/>".join(pipes))],
+             [P("<b>Crew lead</b>"), P(job.get("crew_lead", "")), P("<b>Prepared by</b>"), P(job.get("prepared_by", ""))]]
+    story.append(tbl(jrows, [1.25 * inch, 2.5 * inch, 1.25 * inch, 5.0 * inch], header=False, zebra=True))
 
     story.append(Paragraph("Dig information", H2))
     drows = [["Dig", "Alignment\nsheet", "Station", "Landowner", "Contact / phone", "Tract",
-              "Legal description", "County, State", "Entry", "Exit"]]
+              "Legal description", "County", "State", "Entry", "Exit"]]
     for d in digs:
         drows.append([P(d["dig"]), P(d.get("alignment_sheet", "")), P(d.get("station", "")), P(d.get("landowner", "")),
                       P(" / ".join(x for x in (d.get("contact", ""), d.get("phone", "")) if x)), P(d.get("tract", "")),
-                      P(d.get("legal", "")), P(", ".join(x for x in (d.get("county", ""), d.get("state", "")) if x)),
+                      P(d.get("legal", "")), P(d.get("county", "")), P(d.get("state", "")),
                       P(d.get("entry", "")), P(d.get("exit", ""))])
-    story.append(tbl(drows, [w * inch for w in [0.95, 0.75, 0.65, 1.75, 1.2, 0.6, 1.3, 1.1, 0.7, 0.7]]))
+    story.append(tbl(drows, [w * inch for w in [0.95, 0.75, 0.65, 1.65, 1.1, 0.55, 1.3, 0.75, 0.75, 0.75, 0.75]]))
 
     by_cat, by_cover = summarize(features, measures)
     total = sum(d["sqft"] for d in by_cat.values())
@@ -303,7 +299,7 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
     cov_data.append(["Total", _fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
     notes = []
     notes.append("Areas rounded to the nearest 10 sq ft. Acres = sq ft ÷ 43,560. Areas are measured from field "
-                 "GNSS / tape measurements or digitized on imagery as noted per area; this is not a boundary survey. "
+                 "GNSS or digitized on imagery as noted per area; this is not a boundary survey. "
                  "Valuation and payment are determined by the client.")
     story.append(KeepTogether([Paragraph("By land cover", H2),
                                tbl(cov_data, [2.6 * inch, 1.3 * inch, 1.2 * inch], bold_last=True),
@@ -316,7 +312,7 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
         d = dig_by_name.get(dg, {})
         sub = " · ".join(x for x in (d.get("landowner", ""), d.get("legal", ""),
                                       ", ".join(y for y in (d.get("county", ""), d.get("state", "")) if y)) if x)
-        story.append(Paragraph(f"Exhibit {chr(65 + i) if i < 26 else i + 1} — Aerial damage map · {dg}"
+        story.append(Paragraph(f"Exhibit {chr(65 + i) if i < 26 else i + 1} — {dg}"
                                + (f" · {sub}" if sub else ""), H2))
         im = PILImage.open(io.BytesIO(png))
         maxw, maxh = 10.0 * inch, 5.75 * inch
@@ -330,32 +326,34 @@ def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_byte
     # ---------- area detail ----------
     story.append(PageBreak())
     story.append(Paragraph("Damage area detail", H2))
-    data = [["ID", "Dig", "Category", "Land cover", "Mapped\n(sq ft)", "Field\n(sq ft)", "Reported\n(sq ft)",
-             "Method", "Sev.", "Notes"]]
+    data = [["ID", "Dig", "Category", "Land cover", "Area\n(sq ft)", "Method", "Sev.", "Notes"]]
     order = sorted(features.items(), key=lambda kv: (kv[1]["props"].get("dig", ""),
                                                       "DSAX".find(geo.cat_code(kv[1]["props"].get("category"))),
                                                       kv[1]["props"].get("aid", "")))
     for uid, f in order:
         p, m = f["props"], measures[uid]
         data.append([p.get("aid", ""), P(p.get("dig", "")), P(geo.CATEGORIES[geo.cat_code(p.get("category"))]["label"]),
-                     P(p.get("land_cover", "")), _fmt(m["mapped_sqft"]),
-                     _fmt(p.get("field_sqft")) if float(p.get("field_sqft") or 0) > 0 else "",
-                     _fmt(m["reported_sqft"]), P(p.get("method", "")), str(p.get("severity", "") or ""),
+                     P(p.get("land_cover", "")), _fmt(m["reported_sqft"]), P(p.get("method", "")), str(p.get("severity", "") or ""),
                      P(p.get("notes", ""))])
-    story.append(tbl(data, [w * inch for w in [0.45, 1.0, 1.3, 1.2, 0.75, 0.7, 0.75, 1.0, 0.4, 2.45]]))
+    story.append(tbl(data, [w * inch for w in [0.5, 1.05, 1.45, 1.3, 0.75, 1.2, 0.4, 3.35]]))
     story.append(Spacer(1, 3))
     story.append(Paragraph("Severity: 1 = surface only (vegetation crushed or matted, no ruts) · 2 = rutted or vegetation "
-                           "removed, topsoil in place · 3 = excavated, topsoil stripped or mixed. Mapped = area of the "
+                           "removed, topsoil in place · 3 = excavated, topsoil stripped or mixed. Area = area inside the "
                            "boundary walked with GNSS (access roads: rover held out the window up one side and down the "
-                           "other). Reported = field-measured value when entered, otherwise mapped.", S))
+                           "other).", S))
 
     # ---------- improvements ----------
-    item_rows = [r for r in (items or []) if str(r.get("Item") or "").strip()]
+    item_rows = [r for r in (items or []) if str(r.get("Item") or "").strip() and str(r.get("Action") or "").strip()]
     if item_rows:
-        story.append(Paragraph("Improvements &amp; non-area damage", H2))
-        cols = ["Dig", "Item", "Location / GPS", "Qty", "Unit", "Description", "Repaired by us", "Photo nos."]
-        data = [cols] + [[P(r.get(c, "")) for c in cols] for r in item_rows]
-        story.append(tbl(data, [w * inch for w in [1.0, 1.5, 1.3, 0.45, 0.5, 2.85, 1.0, 1.4]]))
+        story.append(Paragraph("Fences, gates, gravel &amp; drainage", H2))
+        cols = ["Dig", "Item", "Action", "Qty", "Unit", "Location / GPS", "Description", "Photo nos."]
+        def q(v):
+            try:
+                return _fmt(float(v)) if str(v).strip() != "" else ""
+            except ValueError:
+                return str(v)
+        data = [cols] + [[P(q(r.get(c, "")) if c == "Qty" else r.get(c, "")) for c in cols] for r in item_rows]
+        story.append(tbl(data, [w * inch for w in [1.0, 1.55, 0.85, 0.5, 0.5, 1.4, 3.0, 1.2]]))
 
     # ---------- photo log ----------
     inc = [p for p in photos if p.get("include", True)]

@@ -31,7 +31,7 @@ under the app's **Secrets**. USGS and Esri imagery need no token.
      can be edited. Entry and exit dates are entered per dig.
 2. **Map & areas:** review or edit shapes. "Zoom to" jumps to a dig or an area. Hand-drawn shapes are
    assigned to the nearest dig.
-3. **Fences, gates & items:** anything paid per item or per foot, tagged by dig.
+3. **Fences, gravel & drainage:** only what we damaged or removed (fence, gates, cattle guards) or brought in / installed (gravel, culverts, water bars). Rows need an Item and an Action to print.
 4. **Photos:** Solocator originals. GPS ties each photo to the nearest area.
 5. **Report:** check the QC list, then **Build aerial exhibits** (one page per dig), then
    **Build PDF report**. Downloads: the PDF, the KMZ (opens in Google Earth) and the CSV.
