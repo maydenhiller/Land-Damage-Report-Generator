@@ -152,10 +152,11 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
     """Parse KML or KMZ into a list of {name, type, coords, folder}."""
     if filename.lower().endswith(".kmz") or data[:2] == b"PK":
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            kml_names = [n for n in z.namelist() if n.lower().endswith(".kml")]
-            kml_names.sort(key=lambda n: (n.lower() != "doc.kml", len(n)))
+            # KMZ, or a Trimble Connect export .zip holding .kml / .kmz files
+            names = [n for n in z.namelist() if n.lower().endswith((".kml", ".kmz"))]
+            names.sort(key=lambda n: (n.lower() != "doc.kml", len(n)))
             out = []
-            for n in kml_names:
+            for n in names:
                 out += read_kml_bytes(z.read(n), n)
             return out
     parser = etree.XMLParser(recover=True, huge_tree=True, resolve_entities=False, no_network=True)
@@ -178,25 +179,24 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
                 attrs[e.get("name")] = (val or "").strip()
             elif t == "SimpleData" and e.get("name"):
                 attrs[e.get("name")] = (e.text or "").strip()
-        folder = ""
+        path = []
         par = pm.getparent()
         while par is not None:
-            if _local(par.tag) == "Folder":
-                for ch in par:
-                    if _local(ch.tag) == "name":
-                        folder = (ch.text or "").strip()
-                break
+            if _local(par.tag) in ("Folder", "Document"):
+                nm = next(((ch.text or "").strip() for ch in par if _local(ch.tag) == "name"), "")
+                path.insert(0, nm)
             par = par.getparent()
+        folder = path[-1] if path else ""
         for g in pm.iter():
             t = _local(g.tag)
             if t == "Point":
                 c = _coords(next((e.text for e in g.iter() if _local(e.tag) == "coordinates"), ""))
                 if c:
-                    out.append({"name": name, "type": "Point", "coords": c[0], "folder": folder, "attrs": attrs})
+                    out.append({"name": name, "type": "Point", "coords": c[0], "folder": folder, "path": path, "attrs": attrs})
             elif t == "LineString":
                 c = _coords(next((e.text for e in g.iter() if _local(e.tag) == "coordinates"), ""))
                 if len(c) >= 2:
-                    out.append({"name": name, "type": "LineString", "coords": c, "folder": folder, "attrs": attrs})
+                    out.append({"name": name, "type": "LineString", "coords": c, "folder": folder, "path": path, "attrs": attrs})
             elif t == "Polygon":
                 outer = None
                 for e in g.iter():
@@ -206,7 +206,7 @@ def read_kml_bytes(data: bytes, filename: str = "") -> list[dict]:
                 if len(c) >= 3:
                     if c[0] != c[-1]:
                         c.append(c[0])
-                    out.append({"name": name, "type": "Polygon", "coords": c, "folder": folder, "attrs": attrs})
+                    out.append({"name": name, "type": "Polygon", "coords": c, "folder": folder, "path": path, "attrs": attrs})
     return out
 
 
@@ -458,3 +458,21 @@ def fetch_mosaic(provider: str, token: str, bbox, max_side_px: int = 2400):
 
 def ft_per_px(lat: float, z: int) -> float:
     return 156543.03392804097 * math.cos(math.radians(lat)) / (2 ** z) / US_FT
+
+
+def kmz_dig_pipelines(refs: list[dict]) -> dict:
+    """Map dig/point name -> pipeline number, using KMZ folders like RBB/{Centerline: 10085, Digs: RBB-26-P4}."""
+    lines_by_group = {}
+    for r in refs:
+        if r["type"] == "LineString" and re.fullmatch(r"\d{3,6}", (r["name"] or "").strip()):
+            key = tuple(r.get("path", [])[:-1])
+            lines_by_group.setdefault(key, set()).add(r["name"].strip())
+    out = {}
+    for r in refs:
+        if r["type"] != "Point":
+            continue
+        key = tuple(r.get("path", [])[:-1])
+        nums = lines_by_group.get(key, set())
+        if len(nums) == 1:
+            out[r["name"].strip()] = next(iter(nums))
+    return out

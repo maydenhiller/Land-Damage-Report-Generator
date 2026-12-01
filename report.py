@@ -48,12 +48,14 @@ def _bbox(points, pad_frac=0.25, min_ft=250.0, aspect=10.0 / 6.4):
 
 
 def render_exhibit(features, measures, refs, photos, job, provider, token,
-                   show_photos=True, show_labels=True) -> tuple[bytes, str]:
-    """Returns (png bytes, status message)."""
+                   show_photos=True, show_labels=True, focus_points=None) -> tuple[bytes, str]:
+    """Returns (png bytes, status message). focus_points frame the map when there are no areas (e.g. the dig)."""
     pts = []
     for f in features.values():
         g = f["geometry"]
         pts += g["coordinates"][0] if g["type"] == "Polygon" else g["coordinates"]
+    if not pts and focus_points:
+        pts = list(focus_points)
     if not pts:
         pts = [r["coords"] for r in refs if r["type"] == "Point"]
     if not pts:
@@ -211,7 +213,7 @@ def client_logo_for(client: str):
     return next((p for key, p in CLIENT_LOGOS.items() if key in name and os.path.exists(p)), None)
 
 
-def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, client_logo=None) -> bytes:
+def build_pdf(job, digs, features, measures, items, photos, exhibits, photo_bytes, client_logo=None) -> bytes:
     """client_logo: bytes of an uploaded logo; falls back to the built-in logo matched on the client name."""
     buf = io.BytesIO()
     pagesize = landscape(letter)
@@ -223,7 +225,7 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, 
         right_logo = ImageReader(path) if path else None
     doc = SimpleDocTemplate(buf, pagesize=pagesize, leftMargin=0.5 * inch, rightMargin=0.5 * inch,
                             topMargin=0.95 * inch, bottomMargin=0.55 * inch,
-                            title=f'Land Damage Report {job.get("report_no", "")}')
+                            title=f'Land Damage Report {job.get("client", "")}')
     ss = getSampleStyleSheet()
     H1 = ParagraphStyle("H1", parent=ss["Heading1"], fontSize=16, spaceAfter=4)
     H2 = ParagraphStyle("H2", parent=ss["Heading2"], fontSize=11.5, spaceBefore=8, spaceAfter=4)
@@ -254,46 +256,57 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, 
     P = lambda s, st=S: Paragraph(str(s or "").replace("\n", "<br/>"), st)
     story = []
 
-    # ---------- page 1: header + summary ----------
-    story.append(Paragraph("Land Damage Report — Pipeline Dig &amp; Access", H1))
-    story.append(Paragraph(f'{job.get("client", "")} · {job.get("pipeline", "")} · Tract {job.get("tract", "")} · '
-                           f'Report {job.get("report_no", "")}', B))
+    # ---------- page 1: job, digs, summary ----------
+    story.append(Paragraph("Land Damage Report — Pipeline Digs &amp; Access", H1))
+    dig_names = [d["dig"] for d in digs]
+    story.append(Paragraph(f'{job.get("client", "")} · {len(dig_names)} dig(s): {", ".join(dig_names)}', B))
     story.append(Spacer(1, 6))
-    fields = [("Client / operator", "client"), ("Pipeline / line no. / size", "pipeline"),
-              ("Dig no(s). / ILI feature", "digs"), ("Landowner (surface)", "landowner"),
-              ("Landowner contact", "landowner_contact"), ("Landowner present at inspection", "landowner_present"),
-              ("County, State", "county_state"), ("Legal (Qtr Sec-Twp-Rge)", "legal"),
-              ("Tract / parcel ID", "tract"), ("Alignment sheet / dig package ref.", "alignment_ref"),
-              ("Entry / exit dates", "dates"), ("Crew lead", "crew_lead"), ("Prepared by", "prepared_by")]
-    rows, row = [], []
-    for lab, key in fields:
-        row += [P(f"<b>{lab}</b>"), P(job.get(key, ""))]
-        if len(row) == 6:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row + [""] * (6 - len(row)))
-    story.append(tbl(rows, [1.45 * inch, 1.88 * inch] * 3, header=False, zebra=True))
+    pipes = sorted({d.get("pipeline", "") for d in digs if d.get("pipeline")})
+    counties = sorted({f'{d.get("county", "")}, {d.get("state", "")}'.strip(", ") for d in digs
+                       if d.get("county") or d.get("state")})
+    jrows = [[P("<b>Client / operator</b>"), P(job.get("client", "")), P("<b>Pipeline(s)</b>"), P("; ".join(pipes)),
+              P("<b>County, State</b>"), P("; ".join(counties))],
+             [P("<b>Crew lead</b>"), P(job.get("crew_lead", "")), P("<b>Prepared by</b>"), P(job.get("prepared_by", "")),
+              "", ""]]
+    story.append(tbl(jrows, [1.25 * inch, 2.08 * inch] * 3, header=False, zebra=True))
+
+    story.append(Paragraph("Dig information", H2))
+    drows = [["Dig", "Alignment\nsheet", "Station", "Landowner", "Contact / phone", "Tract",
+              "Legal description", "County, State", "Entry", "Exit"]]
+    for d in digs:
+        drows.append([P(d["dig"]), P(d.get("alignment_sheet", "")), P(d.get("station", "")), P(d.get("landowner", "")),
+                      P(" / ".join(x for x in (d.get("contact", ""), d.get("phone", "")) if x)), P(d.get("tract", "")),
+                      P(d.get("legal", "")), P(", ".join(x for x in (d.get("county", ""), d.get("state", "")) if x)),
+                      P(d.get("entry", "")), P(d.get("exit", ""))])
+    story.append(tbl(drows, [w * inch for w in [0.95, 0.75, 0.65, 1.75, 1.2, 0.6, 1.3, 1.1, 0.7, 0.7]]))
 
     by_cat, by_cover, route_new = summarize(features, measures)
     total = sum(d["sqft"] for d in by_cat.values())
-    story.append(Paragraph("Square footage summary", H2))
-    data = [["Category", "Area IDs", "Dig no(s).", "Area (sq ft)", "Area (acres)"]]
-    for c in ["D", "S", "A", "X"]:
-        if c in by_cat:
-            d = by_cat[c]
-            data.append([f'{c} – {geo.CATEGORIES[c]["label"]}', P(", ".join(d["ids"])),
-                         P(", ".join(sorted(d["digs"]))), _fmt(round(d["sqft"], -1)),
-                         _fmt(d["sqft"] / geo.SQFT_PER_ACRE, 3)])
-    data.append(["Total disturbed area", "", "", _fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
-    sum_tbl = tbl(data, [2.3 * inch, 2.6 * inch, 1.6 * inch, 1.2 * inch, 1.1 * inch], bold_last=True)
+    story.append(Paragraph("Square footage summary by dig", H2))
+    cats = [c for c in "DSAX" if c in by_cat]
+    per = {}
+    for uid, f in features.items():
+        dg = f["props"].get("dig") or "Unassigned"
+        c = geo.cat_code(f["props"].get("category"))
+        per.setdefault(dg, {}).setdefault(c, 0.0)
+        per[dg][c] += measures[uid]["reported_sqft"]
+    order = [d for d in dig_names if d in per] + [d for d in per if d not in dig_names]
+    data = [["Dig"] + [f'{c} – {geo.CATEGORIES[c]["label"]} (sq ft)' for c in cats] + ["Total (sq ft)", "Acres"]]
+    for dg in order:
+        t = sum(per[dg].values())
+        data.append([dg] + [_fmt(round(per[dg].get(c, 0), -1)) if per[dg].get(c) else "" for c in cats]
+                    + [_fmt(round(t, -1)), _fmt(t / geo.SQFT_PER_ACRE, 3)])
+    data.append(["Total"] + [_fmt(round(by_cat[c]["sqft"], -1)) for c in cats]
+                + [_fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
+    wcat = (10.0 - 1.3 - 1.1 - 0.8) / max(len(cats), 1)
+    SH = ParagraphStyle("SH", parent=S, textColor=colors.white, fontName="Helvetica-Bold")
+    story.append(tbl([[Paragraph(x, SH) for x in data[0]]] + data[1:],
+                     [1.3 * inch] + [wcat * inch] * len(cats) + [1.1 * inch, 0.8 * inch], bold_last=True))
 
     cov_data = [["Land cover", "Area (sq ft)", "Area (acres)"]]
     for k, v in sorted(by_cover.items(), key=lambda kv: -kv[1]):
         cov_data.append([k, _fmt(round(v, -1)), _fmt(v / geo.SQFT_PER_ACRE, 3)])
     cov_data.append(["Total", _fmt(round(total, -1)), _fmt(total / geo.SQFT_PER_ACRE, 3)])
-    story.append(sum_tbl)
-    story.append(Spacer(1, 6))
     notes = []
     if route_new:
         notes.append(f"Access route area beyond the existing travel width (subset of the access total): "
@@ -305,19 +318,23 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, 
                                tbl(cov_data, [2.6 * inch, 1.3 * inch, 1.2 * inch], bold_last=True),
                                Spacer(1, 4)] + [Paragraph(n, S) for n in notes]))
 
-    # ---------- page 2: exhibit ----------
-    if exhibit_png:
+    # ---------- exhibits: one page per dig ----------
+    dig_by_name = {d["dig"]: d for d in digs}
+    for i, (dg, png) in enumerate((exhibits or {}).items()):
         story.append(PageBreak())
-        story.append(Paragraph(f'Exhibit A — Aerial damage map · Tract {job.get("tract", "")} · '
-                               f'{job.get("landowner", "")}', H2))
-        im = PILImage.open(io.BytesIO(exhibit_png))
-        maxw, maxh = 10.0 * inch, 6.55 * inch
+        d = dig_by_name.get(dg, {})
+        sub = " · ".join(x for x in (d.get("landowner", ""), d.get("legal", ""),
+                                      ", ".join(y for y in (d.get("county", ""), d.get("state", "")) if y)) if x)
+        story.append(Paragraph(f"Exhibit {chr(65 + i) if i < 26 else i + 1} — Aerial damage map · {dg}"
+                               + (f" · {sub}" if sub else ""), H2))
+        im = PILImage.open(io.BytesIO(png))
+        maxw, maxh = 10.0 * inch, 5.75 * inch
         w = maxw
         h = w * im.height / im.width
         if h > maxh:
             h = maxh
             w = h * im.width / im.height
-        story.append(RLImage(io.BytesIO(exhibit_png), width=w, height=h))
+        story.append(RLImage(io.BytesIO(png), width=w, height=h))
 
     # ---------- area detail ----------
     story.append(PageBreak())
@@ -345,9 +362,9 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, 
     item_rows = [r for r in (items or []) if str(r.get("Item") or "").strip()]
     if item_rows:
         story.append(Paragraph("Improvements &amp; non-area damage", H2))
-        cols = ["Item", "Location / GPS", "Qty", "Unit", "Description", "Repaired by us", "Photo nos."]
+        cols = ["Dig", "Item", "Location / GPS", "Qty", "Unit", "Description", "Repaired by us", "Photo nos."]
         data = [cols] + [[P(r.get(c, "")) for c in cols] for r in item_rows]
-        story.append(tbl(data, [w * inch for w in [1.6, 1.4, 0.5, 0.55, 3.2, 1.1, 1.65]]))
+        story.append(tbl(data, [w * inch for w in [1.0, 1.5, 1.3, 0.45, 0.5, 2.85, 1.0, 1.4]]))
 
     # ---------- photo log ----------
     inc = [p for p in photos if p.get("include", True)]
@@ -406,7 +423,7 @@ def build_pdf(job, features, measures, items, photos, exhibit_png, photo_bytes, 
         canvas.setFont("Helvetica", 7)
         canvas.setFillColor(colors.HexColor("#555555"))
         canvas.drawString(0.5 * inch, 0.3 * inch,
-                          f'Land Damage Report {job.get("report_no", "")} · Tract {job.get("tract", "")} · '
+                          f'Land Damage Report · {job.get("client", "")} · {", ".join(dig_names)} · '
                           f'{job.get("prepared_by", "")} · Generated {date.today():%Y-%m-%d}')
         canvas.drawRightString(pagesize[0] - 0.5 * inch, 0.3 * inch, f"Page {d.page}")
         canvas.restoreState()

@@ -14,30 +14,31 @@ Deploy like your other Streamlit apps: push this folder to a GitHub repo, then c
 Streamlit Community Cloud pointing at `app.py`. For Mapbox imagery, add `MAPBOX_TOKEN = "pk...."`
 under the app's **Secrets**. USGS and Esri imagery need no token.
 
-## Workflow (one report per landowner tract)
+## Workflow
 
-1. **Job info**: report no., client, landowner, tract, digs, crew, etc.
-2. **Map & areas**
-   - Upload the client KMZ, then click **Show as reference**. The pipeline and dig points show on the map
-     and exhibit and are not measured.
-   - Upload the crew's TerraFlex KML export, then click **Import N as damage areas**. Polygons come in
-     with sq ft already calculated. If the template fields below are used, category, dig no., land
-     cover, severity and notes come in too.
-   - Or draw by hand on the imagery: polygon/rectangle for dig, spoil and other areas, and a line down
-     the middle of an access route (area = length × width from the table).
-   - Edit: ✏️ tool, drag vertices, then **Save**. Delete: 🗑 tool, click the shape, then **Save**.
-     Use **Zoom to** to get close to one area before editing it.
-   - Fill in the table: land cover, dig no., route widths, and an optional field-measured sq ft. When a
-     field value is entered it becomes the reported number, and a ⚠️ flag shows if it is >10% off the
-     mapped number.
-3. **Fences, gates & items**: anything paid per item or per foot.
-4. **Photos**: GPS is read from each photo, and the photo is tied to the area it falls in (or the
-   nearest area within 150 ft). Set the staking-report photos to Stage = Pre.
-5. **Report**: review the QC list, then **Build aerial exhibit**, then **Build PDF report**. Download the
-   PDF, the KMZ (opens in Google Earth) and the CSV.
+1. **Files & digs.** Each file type has its own upload box:
+   - **Dig sheets (.xlsx):** one per dig. The dig number comes from A1, the station from that dig's row.
+   - **Alignment sheets (.pdf):** for each dig, the app finds the sheet whose station range covers it.
+     From that sheet it reads the landowner (the ownership band between property-line stations), the
+     legal description (the nearest section label, flagged "check" when two are close) and the sheet number.
+   - **Client KMZ:** pipeline and dig points. The dig coordinates set county and state, using US Census
+     county boundaries bundled with the app, so no internet is needed. Digs not in the KMZ use coordinates
+     interpolated from the dig sheet.
+   - **TerraFlex export:** walked Damage Area boundaries (KML/KMZ, or the Trimble .zip). They import
+     automatically and are matched to a dig by the form's Dig No (or the nearest dig).
+   - The digs table fills itself in. Anything not found stays blank (contact, phone, tract), and every cell
+     can be edited. Entry and exit dates are entered per dig.
+2. **Map & areas:** review or edit shapes. "Zoom to" jumps to a dig or an area. Hand-drawn shapes are
+   assigned to the nearest dig.
+3. **Fences, gates & items:** anything paid per item or per foot, tagged by dig.
+4. **Photos:** Solocator originals. GPS ties each photo to the nearest area.
+5. **Report:** check the QC list, then **Build aerial exhibits** (one page per dig), then
+   **Build PDF report**. Downloads: the PDF, the KMZ (opens in Google Earth) and the CSV.
 
-Use **Save project (.zip)** in the sidebar before closing. Refreshing the page clears unsaved work.
-Reopen the project with **Open saved project**.
+Work is held while the page stays open; refreshing clears it.
+
+**Mapbox:** the token is read from the app's Streamlit secrets under any key containing "mapbox"
+(e.g. `MAPBOX_TOKEN = "pk..."` or a `[mapbox]` section). When a token is found, Mapbox is the default imagery.
 
 ## TerraFlex setup (DA2 walk-the-edge)
 
